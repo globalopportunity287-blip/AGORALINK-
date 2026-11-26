@@ -1,0 +1,177 @@
+export type UserRole = 'admin' | 'member';
+export type UserStatus = 'active' | 'suspended';
+
+export type ReactionType = 'like' | 'love' | 'care' | 'haha' | 'wow' | 'sad';
+
+export interface ReactionDetail {
+  userId: string;
+  userName: string;
+  userPhoto?: string;
+  type: ReactionType;
+}
+
+export interface UserProfile {
+  uid: string;
+  email: string;
+  displayName: string;
+  photoURL: string;
+  coverURL?: string;
+  bio?: string;
+  city?: string;
+  profession?: string;
+  role: UserRole;
+  mfaEnabled?: boolean;
+  phoneNumber?: string;
+  friendsCount?: number;
+  followersCount: number;
+  followingCount: number;
+  postsCount: number;
+  reelsCount: number;
+  isOnline?: boolean;
+  status: UserStatus;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface SharedPostMeta {
+  id: string;
+  authorId: string;
+  authorName: string;
+  authorPhoto: string;
+  authorRole?: UserRole;
+  content: string;
+  mediaUrl?: string;
+  mediaType?: 'image' | 'none';
+  createdAt: string;
+}
+
+export interface Post {
+  id: string;
+  authorId: string;
+  authorName: string;
+  authorPhoto: string;
+  authorRole?: UserRole;
+  content: string;
+  mediaUrl?: string;
+  mediaType: 'image' | 'none';
+  likesCount: number;
+  reactions?: Record<string, ReactionType>;
+  reactionsCount?: Partial<Record<ReactionType, number>>;
+  commentsCount: number;
+  sharesCount: number;
+  sharedPost?: SharedPostMeta;
+  tags?: string[];
+  isFlagged?: boolean;
+  createdAt: string;
+  updatedAt?: string;
+}
+
+export interface Comment {
+  id: string;
+  targetId: string;
+  parentCommentId?: string; // If it's a reply to another comment
+  authorId: string;
+  authorName: string;
+  authorPhoto: string;
+  content: string;
+  likesCount?: number;
+  likedBy?: string[];
+  replies?: Comment[];
+  createdAt: string;
+}
+
+export interface Story {
+  id: string;
+  authorId: string;
+  authorName: string;
+  authorPhoto: string;
+  type: 'text' | 'image';
+  content?: string;
+  mediaUrl?: string;
+  gradient?: string;
+  createdAt: string;
+  expiresAt: string;
+}
+
+export interface FriendRequest {
+  id: string;
+  senderId: string;
+  receiverId: string;
+  status: 'pending' | 'accepted' | 'declined';
+  senderDetails?: {
+    displayName: string;
+    photoURL: string;
+    city?: string;
+    profession?: string;
+  };
+  receiverDetails?: {
+    displayName: string;
+    photoURL: string;
+    city?: string;
+    profession?: string;
+  };
+  createdAt: string;
+  updatedAt?: string;
+}
+
+export interface Reel {
+  id: string;
+  authorId: string;
+  authorName: string;
+  authorPhoto: string;
+  authorRole?: UserRole;
+  videoUrl: string;
+  title: string;
+  caption?: string;
+  soundTitle?: string;
+  likesCount: number;
+  commentsCount: number;
+  sharesCount: number;
+  isFlagged?: boolean;
+  createdAt: string;
+}
+
+export interface Conversation {
+  id: string;
+  participants: string[];
+  participantDetails: Record<string, {
+    displayName: string;
+    photoURL: string;
+    email: string;
+  }>;
+  lastMessage?: string;
+  lastMessageTime?: string;
+  unreadBy?: string[];
+  updatedAt: string;
+}
+
+export interface ChatMessage {
+  id: string;
+  conversationId: string;
+  senderId: string;
+  senderName: string;
+  senderPhoto?: string;
+  text: string;
+  createdAt: string;
+}
+
+export interface AppNotification {
+  id: string;
+  targetUserId: string; // 'all' or specific uid
+  type: 'like' | 'reaction' | 'comment' | 'friend_request' | 'friend_accept' | 'follow' | 'broadcast' | 'admin';
+  title: string;
+  message: string;
+  senderId?: string;
+  senderName?: string;
+  senderPhoto?: string;
+  targetLink?: string;
+  read: boolean;
+  createdAt: string;
+}
+
+export interface FavoriteItem {
+  id: string;
+  userId: string;
+  postId: string;
+  createdAt: string;
+}

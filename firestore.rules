@@ -1,0 +1,167 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    
+    // Global helper functions
+    function isSignedIn() {
+      return request.auth != null;
+    }
+    
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+    
+    function isAdmin() {
+      return isSignedIn() && (
+        request.auth.token.email == 'globalopportunity287@gmail.com' ||
+        (exists(/databases/$(database)/documents/utilisateurs/$(request.auth.uid)) &&
+         get(/databases/$(database)/documents/utilisateurs/$(request.auth.uid)).data.role == 'admin')
+      );
+    }
+
+    // Startup connection probe
+    match /test/{testId} {
+      allow read, write: if true;
+    }
+
+    // Utilisateurs (User Profiles)
+    match /utilisateurs/{userId} {
+      allow read: if isSignedIn();
+      allow create: if isSignedIn() && (request.auth.uid == userId || isAdmin());
+      allow update: if isSignedIn() && (
+        request.auth.uid == userId ||
+        isAdmin() ||
+        request.resource.data.diff(resource.data).affectedKeys().hasOnly(['friendsCount', 'followersCount', 'followingCount', 'postsCount', 'reelsCount', 'isOnline'])
+      );
+      allow delete: if isAdmin();
+    }
+
+    // Stories interactives (24h)
+    match /stories/{storyId} {
+      allow read: if isSignedIn();
+      allow create: if isSignedIn() && request.resource.data.authorId == request.auth.uid;
+      allow update, delete: if isSignedIn() && (
+        resource.data.authorId == request.auth.uid ||
+        isAdmin()
+      );
+    }
+
+    // Demandes d'amis & relations d'amitié
+    match /amis/{friendshipId} {
+      allow read: if isSignedIn();
+      allow create: if isSignedIn() && request.resource.data.senderId == request.auth.uid;
+      allow update: if isSignedIn() && (
+        request.auth.uid == resource.data.receiverId ||
+        request.auth.uid == resource.data.senderId ||
+        isAdmin()
+      );
+      allow delete: if isSignedIn() && (
+        request.auth.uid == resource.data.receiverId ||
+        request.auth.uid == resource.data.senderId ||
+        isAdmin()
+      );
+    }
+
+    // Publications (Feed posts)
+    match /publications/{postId} {
+      allow read: if true;
+      allow create: if isSignedIn() && request.resource.data.authorId == request.auth.uid;
+      allow update: if isSignedIn() && (
+        resource.data.authorId == request.auth.uid ||
+        isAdmin() ||
+        request.resource.data.diff(resource.data).affectedKeys().hasOnly(['likesCount', 'reactions', 'commentsCount', 'sharesCount', 'isFlagged'])
+      );
+      allow delete: if isSignedIn() && (resource.data.authorId == request.auth.uid || isAdmin());
+      
+      // Comments & replies on publications
+      match /commentaires/{commentId} {
+        allow read: if true;
+        allow create: if isSignedIn() && request.resource.data.authorId == request.auth.uid;
+        allow update, delete: if isSignedIn() && (resource.data.authorId == request.auth.uid || isAdmin() || request.resource.data.diff(resource.data).affectedKeys().hasOnly(['likesCount']));
+      }
+      
+      // Likes and Reactions subcollection
+      match /likes/{userId} {
+        allow read: if true;
+        allow write: if isSignedIn() && (request.auth.uid == userId || isAdmin());
+      }
+
+      match /reactions/{userId} {
+        allow read: if true;
+        allow write: if isSignedIn() && (request.auth.uid == userId || isAdmin());
+      }
+    }
+
+    // Reels (Short vertical videos)
+    match /reels/{reelId} {
+      allow read: if true;
+      allow create: if isSignedIn() && request.resource.data.authorId == request.auth.uid;
+      allow update: if isSignedIn() && (
+        resource.data.authorId == request.auth.uid ||
+        isAdmin() ||
+        request.resource.data.diff(resource.data).affectedKeys().hasOnly(['likesCount', 'commentsCount', 'sharesCount', 'isFlagged'])
+      );
+      allow delete: if isSignedIn() && (resource.data.authorId == request.auth.uid || isAdmin());
+      
+      match /commentaires/{commentId} {
+        allow read: if true;
+        allow create: if isSignedIn() && request.resource.data.authorId == request.auth.uid;
+        allow update, delete: if isSignedIn() && (resource.data.authorId == request.auth.uid || isAdmin());
+      }
+      
+      match /likes/{userId} {
+        allow read: if true;
+        allow write: if isSignedIn() && (request.auth.uid == userId || isAdmin());
+      }
+    }
+
+    // Conversations (Private chats)
+    match /conversations/{conversationId} {
+      allow read: if isSignedIn() && (
+        request.auth.uid in resource.data.participants ||
+        isAdmin()
+      );
+      allow create: if isSignedIn() && request.auth.uid in request.resource.data.participants;
+      allow update: if isSignedIn() && (
+        request.auth.uid in resource.data.participants ||
+        isAdmin()
+      );
+      allow delete: if isAdmin();
+
+      match /messages/{messageId} {
+        allow read: if isSignedIn();
+        allow create: if isSignedIn() && request.resource.data.senderId == request.auth.uid;
+        allow update, delete: if isSignedIn() && (resource.data.senderId == request.auth.uid || isAdmin());
+      }
+    }
+
+    // Notifications & Global Broadcasts
+    match /notifications/{notificationId} {
+      allow read: if isSignedIn() && (
+        resource.data.targetUserId == request.auth.uid ||
+        resource.data.targetUserId == 'all' ||
+        isAdmin()
+      );
+      allow create: if isSignedIn();
+      allow update, delete: if isSignedIn() && (
+        resource.data.targetUserId == request.auth.uid ||
+        isAdmin()
+      );
+    }
+
+    // Favoris / Saved items
+    match /favoris/{favId} {
+      allow read: if isSignedIn() && (resource.data.userId == request.auth.uid || isAdmin());
+      allow write: if isSignedIn() && (
+        (request.resource != null && request.resource.data.userId == request.auth.uid) ||
+        (resource != null && resource.data.userId == request.auth.uid) ||
+        isAdmin()
+      );
+    }
+
+    // Fallback deny
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}

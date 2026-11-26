@@ -1,0 +1,217 @@
+{
+  "entities": {
+    "Utilisateur": {
+      "title": "Utilisateur",
+      "description": "Profil utilisateur AgoraLink avec informations Facebook-style",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "maxLength": 128 },
+        "email": { "type": "string", "maxLength": 256 },
+        "displayName": { "type": "string", "maxLength": 100 },
+        "photoURL": { "type": "string", "maxLength": 1024 },
+        "coverURL": { "type": "string", "maxLength": 1024 },
+        "bio": { "type": "string", "maxLength": 500 },
+        "city": { "type": "string", "maxLength": 100 },
+        "profession": { "type": "string", "maxLength": 100 },
+        "role": { "type": "string", "enum": ["admin", "member"] },
+        "mfaEnabled": { "type": "boolean" },
+        "phoneNumber": { "type": "string", "maxLength": 30 },
+        "friendsCount": { "type": "number" },
+        "followersCount": { "type": "number" },
+        "followingCount": { "type": "number" },
+        "postsCount": { "type": "number" },
+        "reelsCount": { "type": "number" },
+        "isOnline": { "type": "boolean" },
+        "status": { "type": "string", "enum": ["active", "suspended"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "email", "displayName", "role", "status"]
+    },
+    "Publication": {
+      "title": "Publication",
+      "description": "Publication du fil d'actualités avec réactions Facebook et partage",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "authorId": { "type": "string", "maxLength": 128 },
+        "authorName": { "type": "string", "maxLength": 100 },
+        "authorPhoto": { "type": "string", "maxLength": 1024 },
+        "authorRole": { "type": "string", "maxLength": 32 },
+        "content": { "type": "string", "maxLength": 3000 },
+        "mediaUrl": { "type": "string", "maxLength": 1024 },
+        "mediaType": { "type": "string", "enum": ["image", "none"] },
+        "reactions": { "type": "object" },
+        "likesCount": { "type": "number" },
+        "commentsCount": { "type": "number" },
+        "sharesCount": { "type": "number" },
+        "sharedPost": { "type": "object" },
+        "tags": { "type": "array" },
+        "isFlagged": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "authorId", "authorName", "content"]
+    },
+    "Commentaire": {
+      "title": "Commentaire",
+      "description": "Commentaire ou réponse imbriquée",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "targetId": { "type": "string", "maxLength": 128 },
+        "parentCommentId": { "type": "string", "maxLength": 128 },
+        "authorId": { "type": "string", "maxLength": 128 },
+        "authorName": { "type": "string", "maxLength": 100 },
+        "authorPhoto": { "type": "string", "maxLength": 1024 },
+        "content": { "type": "string", "maxLength": 1000 },
+        "likesCount": { "type": "number" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "authorId", "authorName", "content"]
+    },
+    "Story": {
+      "title": "Story",
+      "description": "Story éphémère (24h) texte dégradé ou image",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "authorId": { "type": "string", "maxLength": 128 },
+        "authorName": { "type": "string", "maxLength": 100 },
+        "authorPhoto": { "type": "string", "maxLength": 1024 },
+        "type": { "type": "string", "enum": ["text", "image"] },
+        "content": { "type": "string", "maxLength": 500 },
+        "mediaUrl": { "type": "string", "maxLength": 1024 },
+        "gradient": { "type": "string", "maxLength": 200 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "expiresAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "authorId", "authorName", "type"]
+    },
+    "DemandeAmi": {
+      "title": "DemandeAmi",
+      "description": "Relation d'amitié ou demande entre membres",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "senderId": { "type": "string", "maxLength": 128 },
+        "receiverId": { "type": "string", "maxLength": 128 },
+        "status": { "type": "string", "enum": ["pending", "accepted", "declined"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "senderId", "receiverId", "status"]
+    },
+    "Reel": {
+      "title": "Reel",
+      "description": "Vidéo verticale courte",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "authorId": { "type": "string", "maxLength": 128 },
+        "authorName": { "type": "string", "maxLength": 100 },
+        "authorPhoto": { "type": "string", "maxLength": 1024 },
+        "videoUrl": { "type": "string", "maxLength": 1024 },
+        "title": { "type": "string", "maxLength": 150 },
+        "caption": { "type": "string", "maxLength": 500 },
+        "soundTitle": { "type": "string", "maxLength": 100 },
+        "likesCount": { "type": "number" },
+        "commentsCount": { "type": "number" },
+        "sharesCount": { "type": "number" },
+        "isFlagged": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "authorId", "authorName", "videoUrl", "title"]
+    },
+    "Conversation": {
+      "title": "Conversation",
+      "description": "Discussion privée entre membres",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "participants": { "type": "array" },
+        "participantDetails": { "type": "object" },
+        "lastMessage": { "type": "string", "maxLength": 1000 },
+        "lastMessageTime": { "type": "string", "format": "date-time" },
+        "unreadBy": { "type": "array" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "participants"]
+    },
+    "Message": {
+      "title": "Message",
+      "description": "Message direct dans une conversation",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "senderId": { "type": "string", "maxLength": 128 },
+        "senderName": { "type": "string", "maxLength": 100 },
+        "senderPhoto": { "type": "string", "maxLength": 1024 },
+        "text": { "type": "string", "maxLength": 2000 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "senderId", "senderName", "text"]
+    },
+    "Notification": {
+      "title": "Notification",
+      "description": "Alerte ou notification en direct",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "targetUserId": { "type": "string", "maxLength": 128 },
+        "type": { "type": "string", "enum": ["like", "reaction", "comment", "friend_request", "friend_accept", "follow", "broadcast", "admin"] },
+        "title": { "type": "string", "maxLength": 120 },
+        "message": { "type": "string", "maxLength": 500 },
+        "senderId": { "type": "string", "maxLength": 128 },
+        "senderName": { "type": "string", "maxLength": 100 },
+        "senderPhoto": { "type": "string", "maxLength": 1024 },
+        "targetLink": { "type": "string", "maxLength": 256 },
+        "read": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "targetUserId", "type", "title", "message"]
+    }
+  },
+  "firestore": {
+    "/utilisateurs/{uid}": {
+      "schema": { "$ref": "#/entities/Utilisateur" },
+      "description": "Profils des utilisateurs enregistrés"
+    },
+    "/publications/{postId}": {
+      "schema": { "$ref": "#/entities/Publication" },
+      "description": "Publications partagées sur le fil d'actualités"
+    },
+    "/publications/{postId}/commentaires/{commentId}": {
+      "schema": { "$ref": "#/entities/Commentaire" },
+      "description": "Commentaires et réponses sur une publication"
+    },
+    "/stories/{storyId}": {
+      "schema": { "$ref": "#/entities/Story" },
+      "description": "Stories interactives temporaires (24h)"
+    },
+    "/amis/{friendshipId}": {
+      "schema": { "$ref": "#/entities/DemandeAmi" },
+      "description": "Demandes d'amis et relations d'amitié"
+    },
+    "/reels/{reelId}": {
+      "schema": { "$ref": "#/entities/Reel" },
+      "description": "Vidéos courtes verticales"
+    },
+    "/reels/{reelId}/commentaires/{commentId}": {
+      "schema": { "$ref": "#/entities/Commentaire" },
+      "description": "Commentaires sur un reel"
+    },
+    "/conversations/{conversationId}": {
+      "schema": { "$ref": "#/entities/Conversation" },
+      "description": "Discussions privées entre membres"
+    },
+    "/conversations/{conversationId}/messages/{messageId}": {
+      "schema": { "$ref": "#/entities/Message" },
+      "description": "Messages d'une conversation"
+    },
+    "/notifications/{notificationId}": {
+      "schema": { "$ref": "#/entities/Notification" },
+      "description": "Notifications et annonces globales"
+    }
+  }
+}

@@ -1,0 +1,6 @@
+{
+  "name": "AgoraLink - Réseau Social Moderne & Connecté",
+  "description": "Application web sociale moderne, mobile-first et responsive avec fil d'actualités, Reels, messagerie temps réel, administration et Firebase.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
