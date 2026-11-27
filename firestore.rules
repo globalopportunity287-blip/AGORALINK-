@@ -13,7 +13,7 @@ service cloud.firestore {
     
     function isAdmin() {
       return isSignedIn() && (
-        request.auth.token.email == 'globalopportunity287@gmail.com' ||
+        (request.auth.token.email != null && request.auth.token.email.lower() == 'globalopportunity287@gmail.com') ||
         (exists(/databases/$(database)/documents/utilisateurs/$(request.auth.uid)) &&
          get(/databases/$(database)/documents/utilisateurs/$(request.auth.uid)).data.role == 'admin')
       );
@@ -151,11 +151,7 @@ service cloud.firestore {
 
     // Notifications & Global Broadcasts
     match /notifications/{notificationId} {
-      allow read: if isSignedIn() && (
-        resource.data.targetUserId == request.auth.uid ||
-        resource.data.targetUserId == 'all' ||
-        isAdmin()
-      );
+      allow read: if isSignedIn();
       allow create: if isSignedIn();
       allow update, delete: if isSignedIn() && (
         resource.data.targetUserId == request.auth.uid ||
