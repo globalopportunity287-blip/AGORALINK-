@@ -27,6 +27,8 @@ import type {
   UserRole,
   UserStatus,
   Story,
+  StoryViewer,
+  Annonce,
   FriendRequest,
   ReactionType,
   ReactionDetail,
@@ -167,6 +169,60 @@ export async function createPublication(post: Omit<Post, 'id' | 'likesCount' | '
   }
 }
 
+// Browser-side canvas image compression utility
+export function compressImageFile(file: File, maxWidth = 1080, quality = 0.82): Promise<string> {
+  return new Promise((resolve, reject) => {
+    if (!file.type.startsWith('image/')) {
+      const reader = new FileReader();
+      reader.onload = () => resolve(reader.result as string);
+      reader.onerror = reject;
+      reader.readAsDataURL(file);
+      return;
+    }
+
+    const reader = new FileReader();
+    reader.onload = (event) => {
+      const img = new Image();
+      img.onload = () => {
+        let width = img.width;
+        let height = img.height;
+
+        if (width > maxWidth) {
+          height = Math.round((height * maxWidth) / width);
+          width = maxWidth;
+        }
+
+        const canvas = document.createElement('canvas');
+        canvas.width = width;
+        canvas.height = height;
+
+        const ctx = canvas.getContext('2d');
+        if (!ctx) {
+          resolve(event.target?.result as string);
+          return;
+        }
+
+        ctx.drawImage(img, 0, 0, width, height);
+        const dataUrl = canvas.toDataURL('image/jpeg', quality);
+        resolve(dataUrl);
+      };
+      img.onerror = () => resolve(event.target?.result as string);
+      img.src = event.target?.result as string;
+    };
+    reader.onerror = reject;
+    reader.readAsDataURL(file);
+  });
+}
+
+export function readMediaFileAsDataUrl(file: File): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(reader.result as string);
+    reader.onerror = reject;
+    reader.readAsDataURL(file);
+  });
+}
+
 export async function deletePublication(postId: string, authorId?: string): Promise<void> {
   const path = `publications/${postId}`;
   try {
@@ -182,6 +238,22 @@ export async function deletePublication(postId: string, authorId?: string): Prom
     }
   } catch (error) {
     handleFirestoreError(error, OperationType.DELETE, path);
+  }
+}
+
+export async function editPublication(
+  postId: string,
+  updates: Partial<Pick<Post, 'content' | 'mediaUrl' | 'mediaType' | 'bgGradient' | 'privacy' | 'tags'>>
+): Promise<void> {
+  const path = `publications/${postId}`;
+  try {
+    await updateDoc(doc(db, 'publications', postId), {
+      ...updates,
+      isEdited: true,
+      updatedAt: new Date().toISOString(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
   }
 }
 
@@ -857,6 +929,40 @@ export async function deleteStory(storyId: string): Promise<void> {
   }
 }
 
+export async function recordStoryView(storyId: string, viewer: StoryViewer): Promise<void> {
+  const path = `stories/${storyId}`;
+  try {
+    const storyRef = doc(db, 'stories', storyId);
+    const snap = await getDoc(storyRef);
+    if (!snap.exists()) return;
+    const story = snap.data() as Story;
+
+    if (story.authorId === viewer.uid) return;
+
+    const existingViewers = story.viewers || [];
+    if (existingViewers.some((v) => v.uid === viewer.uid)) return;
+
+    await updateDoc(storyRef, {
+      viewers: [...existingViewers, viewer],
+      viewsCount: increment(1),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
+export async function reactToStory(storyId: string, userId: string, emoji: string): Promise<void> {
+  const path = `stories/${storyId}`;
+  try {
+    const storyRef = doc(db, 'stories', storyId);
+    await updateDoc(storyRef, {
+      [`reactions.${userId}`]: emoji,
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
 // ================= REACTIONS MULTIPLES (FACEBOOK STYLE) =================
 
 export async function togglePostReaction(
@@ -1153,6 +1259,203 @@ export async function declineFriendRequest(requestId: string): Promise<void> {
   const path = `amis/${requestId}`;
   try {
     await deleteDoc(doc(db, 'amis', requestId));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, path);
+  }
+}
+
+export async function cancelFriendRequest(requestId: string): Promise<void> {
+  const path = `amis/${requestId}`;
+  try {
+    await deleteDoc(doc(db, 'amis', requestId));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, path);
+  }
+}
+
+export async function removeFriendship(
+  friendshipId: string,
+  user1Id: string,
+  user2Id: string
+): Promise<void> {
+  const path = `amis/${friendshipId}`;
+  try {
+    await deleteDoc(doc(db, 'amis', friendshipId));
+    try {
+      await updateDoc(doc(db, 'utilisateurs', user1Id), {
+        friendsCount: increment(-1),
+      });
+      await updateDoc(doc(db, 'utilisateurs', user2Id), {
+        friendsCount: increment(-1),
+      });
+    } catch {
+      // non-blocking
+    }
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, path);
+  }
+}
+
+export function subscribeToSentFriendRequests(
+  userId: string,
+  callback: (requests: FriendRequest[]) => void
+): Unsubscribe {
+  const path = 'amis';
+  try {
+    const q = query(
+      collection(db, 'amis'),
+      where('senderId', '==', userId),
+      where('status', '==', 'pending')
+    );
+    return onSnapshot(
+      q,
+      (snapshot) => {
+        const reqs: FriendRequest[] = [];
+        snapshot.forEach((d) => reqs.push({ id: d.id, ...d.data() } as FriendRequest));
+        callback(reqs);
+      },
+      (error) => {
+        handleFirestoreError(error, OperationType.LIST, path);
+      }
+    );
+  } catch (error) {
+    handleFirestoreError(error, OperationType.LIST, path);
+  }
+}
+
+export async function toggleFollowUser(
+  currentUserId: string,
+  targetUserId: string,
+  isFollowing: boolean
+): Promise<void> {
+  try {
+    await updateDoc(doc(db, 'utilisateurs', targetUserId), {
+      followersCount: increment(isFollowing ? -1 : 1),
+    });
+    await updateDoc(doc(db, 'utilisateurs', currentUserId), {
+      followingCount: increment(isFollowing ? -1 : 1),
+    });
+  } catch (error) {
+    console.warn('Error updating follow counts:', error);
+  }
+}
+
+// ================= ANNONCES OFFICIELLES DE L'ADMINISTRATION =================
+
+export function subscribeToAnnouncements(
+  callback: (annonces: Annonce[]) => void
+): Unsubscribe {
+  const path = 'annonces';
+  try {
+    const q = query(collection(db, 'annonces'), orderBy('createdAt', 'desc'), limit(50));
+    return onSnapshot(
+      q,
+      (snapshot) => {
+        const annonces: Annonce[] = [];
+        snapshot.forEach((d) => annonces.push({ id: d.id, ...d.data() } as Annonce));
+        callback(annonces);
+      },
+      (error) => {
+        handleFirestoreError(error, OperationType.LIST, path);
+      }
+    );
+  } catch (error) {
+    handleFirestoreError(error, OperationType.LIST, path);
+  }
+}
+
+export async function createAnnouncement(
+  admin: UserProfile,
+  data: {
+    title: string;
+    content: string;
+    mediaUrl?: string;
+    mediaType?: 'image' | 'video' | 'none';
+    priority?: 'info' | 'nouveaute' | 'urgent';
+    pinned?: boolean;
+  }
+): Promise<string> {
+  const annonceId = `annonce_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`;
+  const path = `annonces/${annonceId}`;
+  try {
+    const newAnnonce: Annonce = {
+      id: annonceId,
+      authorId: admin.uid,
+      authorName: admin.displayName,
+      authorPhoto: admin.photoURL,
+      title: data.title.trim(),
+      content: data.content.trim(),
+      mediaUrl: data.mediaUrl?.trim() || undefined,
+      mediaType: data.mediaType || (data.mediaUrl ? 'image' : 'none'),
+      priority: data.priority || 'info',
+      pinned: data.pinned ?? true,
+      createdAt: new Date().toISOString(),
+      updatedAt: new Date().toISOString(),
+    };
+
+    // 1. Enregistrer dans la collection permanente annonces
+    await setDoc(doc(db, 'annonces', annonceId), newAnnonce);
+
+    // 2. Publier dans le fil d'actualités des membres avec badge officiel
+    await createPublication({
+      authorId: admin.uid,
+      authorName: admin.displayName,
+      authorPhoto: admin.photoURL,
+      authorRole: 'admin',
+      content: `📢 [ANNONCE OFFICIELLE : ${data.title.trim()}]\n\n${data.content.trim()}`,
+      mediaUrl: data.mediaUrl?.trim() || undefined,
+      mediaType: data.mediaType || (data.mediaUrl ? 'image' : 'none'),
+      isAnnouncement: true,
+      announcementPriority: data.priority || 'info',
+      privacy: 'public',
+      tags: ['AnnonceOfficielle', 'AgoraLink', data.priority || 'Info'],
+    });
+
+    // 3. Envoyer la notification globale persistante à TOUS les comptes existants et futurs
+    await sendNotification({
+      targetUserId: 'all',
+      type: 'admin',
+      title: `📢 Annonce : ${data.title.trim()}`,
+      message: data.content.trim().slice(0, 150) + (data.content.length > 150 ? '...' : ''),
+      senderId: admin.uid,
+      senderName: admin.displayName,
+      senderPhoto: admin.photoURL,
+    });
+
+    return annonceId;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.CREATE, path);
+  }
+}
+
+export async function editAnnouncement(
+  annonceId: string,
+  updates: Partial<Pick<Annonce, 'title' | 'content' | 'mediaUrl' | 'mediaType' | 'priority' | 'pinned'>>
+): Promise<void> {
+  const path = `annonces/${annonceId}`;
+  try {
+    await updateDoc(doc(db, 'annonces', annonceId), {
+      ...updates,
+      updatedAt: new Date().toISOString(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
+export async function deleteAnnouncement(annonceId: string): Promise<void> {
+  const path = `annonces/${annonceId}`;
+  try {
+    await deleteDoc(doc(db, 'annonces', annonceId));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, path);
+  }
+}
+
+export async function deleteConversation(conversationId: string): Promise<void> {
+  const path = `conversations/${conversationId}`;
+  try {
+    await deleteDoc(doc(db, 'conversations', conversationId));
   } catch (error) {
     handleFirestoreError(error, OperationType.DELETE, path);
   }

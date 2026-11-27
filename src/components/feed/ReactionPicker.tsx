@@ -11,6 +11,7 @@ export const REACTION_CONFIG: Record<
   haha: { label: 'Haha', emoji: '😂', color: 'text-yellow-600', bgColor: 'bg-yellow-50' },
   wow: { label: 'Wouah', emoji: '😮', color: 'text-amber-600', bgColor: 'bg-amber-50' },
   sad: { label: 'Triste', emoji: '😢', color: 'text-blue-500', bgColor: 'bg-blue-50' },
+  angry: { label: 'Grr', emoji: '😡', color: 'text-orange-600', bgColor: 'bg-orange-50' },
 };
 
 interface ReactionPickerProps {

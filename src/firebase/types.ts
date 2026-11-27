@@ -1,7 +1,7 @@
 export type UserRole = 'admin' | 'member';
 export type UserStatus = 'active' | 'suspended';
 
-export type ReactionType = 'like' | 'love' | 'care' | 'haha' | 'wow' | 'sad';
+export type ReactionType = 'like' | 'love' | 'care' | 'haha' | 'wow' | 'sad' | 'angry';
 
 export interface ReactionDetail {
   userId: string;
@@ -29,6 +29,8 @@ export interface UserProfile {
   reelsCount: number;
   isOnline?: boolean;
   status: UserStatus;
+  following?: string[];
+  blockedUsers?: string[];
   createdAt: string;
   updatedAt: string;
 }
@@ -41,7 +43,7 @@ export interface SharedPostMeta {
   authorRole?: UserRole;
   content: string;
   mediaUrl?: string;
-  mediaType?: 'image' | 'none';
+  mediaType?: 'image' | 'video' | 'none';
   createdAt: string;
 }
 
@@ -53,7 +55,12 @@ export interface Post {
   authorRole?: UserRole;
   content: string;
   mediaUrl?: string;
-  mediaType: 'image' | 'none';
+  mediaType: 'image' | 'video' | 'none';
+  bgGradient?: string;
+  privacy?: 'public' | 'friends' | 'only_me';
+  isAnnouncement?: boolean;
+  announcementPriority?: 'info' | 'nouveaute' | 'urgent';
+  isEdited?: boolean;
   likesCount: number;
   reactions?: Record<string, ReactionType>;
   reactionsCount?: Partial<Record<ReactionType, number>>;
@@ -80,24 +87,49 @@ export interface Comment {
   createdAt: string;
 }
 
+export interface StoryViewer {
+  uid: string;
+  displayName: string;
+  photoURL: string;
+  viewedAt: string;
+}
+
 export interface Story {
   id: string;
   authorId: string;
   authorName: string;
   authorPhoto: string;
-  type: 'text' | 'image';
+  type: 'text' | 'image' | 'video';
   content?: string;
   mediaUrl?: string;
   gradient?: string;
+  viewsCount?: number;
+  viewers?: StoryViewer[];
+  reactions?: Record<string, string>; // uid -> emoji
   createdAt: string;
   expiresAt: string;
+}
+
+export interface Annonce {
+  id: string;
+  authorId: string;
+  authorName: string;
+  authorPhoto: string;
+  title: string;
+  content: string;
+  mediaUrl?: string;
+  mediaType?: 'image' | 'video' | 'none';
+  priority: 'info' | 'nouveaute' | 'urgent';
+  pinned?: boolean;
+  createdAt: string;
+  updatedAt?: string;
 }
 
 export interface FriendRequest {
   id: string;
   senderId: string;
   receiverId: string;
-  status: 'pending' | 'accepted' | 'declined';
+  status: 'pending' | 'accepted' | 'declined' | 'cancelled';
   senderDetails?: {
     displayName: string;
     photoURL: string;
@@ -152,6 +184,9 @@ export interface ChatMessage {
   senderName: string;
   senderPhoto?: string;
   text: string;
+  mediaUrl?: string;
+  mediaType?: 'image' | 'video';
+  isRead?: boolean;
   createdAt: string;
 }
 

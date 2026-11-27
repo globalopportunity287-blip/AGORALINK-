@@ -40,7 +40,12 @@ service cloud.firestore {
     match /stories/{storyId} {
       allow read: if isSignedIn();
       allow create: if isSignedIn() && request.resource.data.authorId == request.auth.uid;
-      allow update, delete: if isSignedIn() && (
+      allow update: if isSignedIn() && (
+        resource.data.authorId == request.auth.uid ||
+        isAdmin() ||
+        request.resource.data.diff(resource.data).affectedKeys().hasOnly(['viewsCount', 'viewers', 'reactions'])
+      );
+      allow delete: if isSignedIn() && (
         resource.data.authorId == request.auth.uid ||
         isAdmin()
       );
@@ -65,11 +70,11 @@ service cloud.firestore {
     // Publications (Feed posts)
     match /publications/{postId} {
       allow read: if true;
-      allow create: if isSignedIn() && request.resource.data.authorId == request.auth.uid;
+      allow create: if isSignedIn() && (request.resource.data.authorId == request.auth.uid || isAdmin());
       allow update: if isSignedIn() && (
         resource.data.authorId == request.auth.uid ||
         isAdmin() ||
-        request.resource.data.diff(resource.data).affectedKeys().hasOnly(['likesCount', 'reactions', 'commentsCount', 'sharesCount', 'isFlagged'])
+        request.resource.data.diff(resource.data).affectedKeys().hasOnly(['likesCount', 'reactions', 'reactionsCount', 'commentsCount', 'sharesCount', 'isFlagged'])
       );
       allow delete: if isSignedIn() && (resource.data.authorId == request.auth.uid || isAdmin());
       
@@ -126,13 +131,22 @@ service cloud.firestore {
         request.auth.uid in resource.data.participants ||
         isAdmin()
       );
-      allow delete: if isAdmin();
+      allow delete: if isSignedIn() && (
+        request.auth.uid in resource.data.participants ||
+        isAdmin()
+      );
 
       match /messages/{messageId} {
         allow read: if isSignedIn();
         allow create: if isSignedIn() && request.resource.data.senderId == request.auth.uid;
         allow update, delete: if isSignedIn() && (resource.data.senderId == request.auth.uid || isAdmin());
       }
+    }
+
+    // Annonces Officielles de l'Administration
+    match /annonces/{annonceId} {
+      allow read: if true;
+      allow write: if isAdmin();
     }
 
     // Notifications & Global Broadcasts

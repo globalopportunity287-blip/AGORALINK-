@@ -13,6 +13,11 @@ import {
   CornerDownRight,
   ThumbsUp,
   Repeat,
+  Edit3,
+  Globe,
+  Users,
+  Lock,
+  Megaphone,
 } from 'lucide-react';
 import confetti from 'canvas-confetti';
 import type { Post, Comment, ReactionType } from '../../firebase/types';
@@ -30,6 +35,7 @@ import {
 import { RoleBadge } from '../common/RoleBadge';
 import { ReactionPicker, REACTION_CONFIG } from './ReactionPicker';
 import { SharePostModal } from './SharePostModal';
+import { EditPostModal } from './EditPostModal';
 
 interface PostCardProps {
   post: Post;
@@ -58,8 +64,10 @@ export function PostCard({
   const [copiedLink, setCopiedLink] = useState(false);
   const [isFlagged, setIsFlagged] = useState(post.isFlagged || false);
   const [isShareModalOpen, setIsShareModalOpen] = useState(false);
+  const [isEditModalOpen, setIsEditModalOpen] = useState(false);
 
   const canDelete = isAdmin || (userProfile && userProfile.uid === post.authorId);
+  const canEdit = isAdmin || (userProfile && userProfile.uid === post.authorId);
 
   // Current user's reaction if any
   const currentReaction: ReactionType | undefined =
@@ -246,6 +254,21 @@ export function PostCard({
   return (
     <article className="bg-white rounded-3xl border border-slate-200/90 shadow-xs hover:border-slate-300 transition duration-200 overflow-hidden">
       
+      {/* OFFICIAL ANNOUNCEMENT BANNER */}
+      {post.isAnnouncement && (
+        <div className="bg-gradient-to-r from-amber-500 via-amber-600 to-indigo-600 px-4 py-2.5 text-white flex items-center justify-between shadow-xs">
+          <div className="flex items-center gap-2">
+            <Megaphone className="w-4 h-4 text-white animate-pulse" />
+            <span className="text-xs font-bold tracking-tight">Annonce Officielle AgoraLink</span>
+          </div>
+          {post.announcementPriority && (
+            <span className="text-[10px] uppercase font-bold tracking-wider px-2 py-0.5 rounded-full bg-white/20 text-white font-mono">
+              {post.announcementPriority}
+            </span>
+          )}
+        </div>
+      )}
+
       {/* CARD HEADER */}
       <div className="p-4 sm:p-5 flex items-center justify-between gap-3">
         <div
@@ -277,7 +300,30 @@ export function PostCard({
             <div className="flex items-center gap-1.5 text-xs text-slate-400 mt-0.5">
               <span>{formatRelativeTime(post.createdAt)}</span>
               <span aria-hidden="true">·</span>
-              <span>Public</span>
+              <span className="flex items-center gap-1" title={post.privacy || 'public'}>
+                {post.privacy === 'only_me' ? (
+                  <>
+                    <Lock className="w-3 h-3 text-slate-400" />
+                    <span>Moi uniquement</span>
+                  </>
+                ) : post.privacy === 'friends' ? (
+                  <>
+                    <Users className="w-3 h-3 text-slate-400" />
+                    <span>Amis</span>
+                  </>
+                ) : (
+                  <>
+                    <Globe className="w-3 h-3 text-slate-400" />
+                    <span>Public</span>
+                  </>
+                )}
+              </span>
+              {post.isEdited && (
+                <>
+                  <span aria-hidden="true">·</span>
+                  <span className="text-[11px] text-slate-400 font-medium">Modifié</span>
+                </>
+              )}
             </div>
           </div>
         </div>
@@ -295,6 +341,19 @@ export function PostCard({
 
           {showMenu && (
             <div className="absolute right-0 top-8 z-20 w-48 bg-white rounded-2xl shadow-xl border border-slate-200 py-1.5 text-xs animate-fade-in">
+              {canEdit && (
+                <button
+                  onClick={() => {
+                    setIsEditModalOpen(true);
+                    setShowMenu(false);
+                  }}
+                  className="w-full px-3 py-2 text-left text-slate-700 hover:bg-slate-50 flex items-center gap-2"
+                >
+                  <Edit3 className="w-4 h-4 text-blue-600" />
+                  <span>Modifier la publication</span>
+                </button>
+              )}
+
               <button
                 onClick={() => {
                   setIsShareModalOpen(true);
@@ -339,26 +398,36 @@ export function PostCard({
         </div>
       </div>
 
-      {/* POST CONTENT */}
-      <div className="px-4 sm:px-5 pb-3">
-        <p className="text-sm text-slate-800 leading-relaxed whitespace-pre-line">
-          {post.content}
-        </p>
+      {/* POST CONTENT / FACEBOOK COLORED GRADIENT STATUS */}
+      {post.bgGradient && !post.mediaUrl ? (
+        <div
+          className={`w-full bg-gradient-to-br ${post.bgGradient} p-8 my-1 flex items-center justify-center text-center text-white min-h-[220px] sm:min-h-[260px] shadow-inner select-text`}
+        >
+          <p className="text-xl sm:text-2xl font-black leading-relaxed max-w-lg drop-shadow-md whitespace-pre-line">
+            {post.content}
+          </p>
+        </div>
+      ) : (
+        <div className="px-4 sm:px-5 pb-3">
+          <p className="text-sm text-slate-800 leading-relaxed whitespace-pre-line">
+            {post.content}
+          </p>
 
-        {/* TAGS */}
-        {post.tags && post.tags.length > 0 && (
-          <div className="flex flex-wrap gap-1.5 mt-3">
-            {post.tags.map((tag) => (
-              <span
-                key={tag}
-                className="text-xs font-semibold text-blue-600 hover:text-blue-700 cursor-pointer"
-              >
-                #{tag}
-              </span>
-            ))}
-          </div>
-        )}
-      </div>
+          {/* TAGS */}
+          {post.tags && post.tags.length > 0 && (
+            <div className="flex flex-wrap gap-1.5 mt-3">
+              {post.tags.map((tag) => (
+                <span
+                  key={tag}
+                  className="text-xs font-semibold text-blue-600 hover:text-blue-700 cursor-pointer"
+                >
+                  #{tag}
+                </span>
+              ))}
+            </div>
+          )}
+        </div>
+      )}
 
       {/* EMBEDDED SHARED POST (IF THIS POST IS A REPOST) */}
       {post.sharedPost && (
@@ -396,16 +465,25 @@ export function PostCard({
         </div>
       )}
 
-      {/* MEDIA IMAGE */}
+      {/* MEDIA DISPLAY: PHOTO OR VIDEO */}
       {post.mediaUrl && (
-        <div className="relative w-full bg-slate-900 border-y border-slate-100 overflow-hidden max-h-[500px]">
-          <img
-            src={post.mediaUrl}
-            alt="Média"
-            className="w-full h-auto object-cover max-h-[500px]"
-            loading="lazy"
-            referrerPolicy="no-referrer"
-          />
+        <div className="relative w-full bg-black border-y border-slate-100 overflow-hidden max-h-[500px] flex items-center justify-center">
+          {post.mediaType === 'video' ? (
+            <video
+              src={post.mediaUrl}
+              controls
+              playsInline
+              className="w-full max-h-[500px]"
+            />
+          ) : (
+            <img
+              src={post.mediaUrl}
+              alt="Média"
+              className="w-full h-auto object-contain max-h-[500px]"
+              loading="lazy"
+              referrerPolicy="no-referrer"
+            />
+          )}
         </div>
       )}
 
@@ -636,6 +714,13 @@ export function PostCard({
         post={post}
         isOpen={isShareModalOpen}
         onClose={() => setIsShareModalOpen(false)}
+      />
+
+      {/* EDIT POST MODAL */}
+      <EditPostModal
+        post={post}
+        isOpen={isEditModalOpen}
+        onClose={() => setIsEditModalOpen(false)}
       />
 
     </article>

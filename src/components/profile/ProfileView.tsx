@@ -6,10 +6,8 @@ import {
   Share2,
   Edit3,
   LogOut,
-  Bell,
   Grid,
   Film,
-  Bookmark,
   Check,
   Smartphone,
   ExternalLink,
@@ -19,7 +17,10 @@ import {
   Users,
   Image,
   UserPlus,
+  UserCheck,
+  UserMinus,
   MessageCircle,
+  X,
 } from 'lucide-react';
 import { useAuth, ADMIN_EMAIL } from '../../context/AuthContext';
 import { useNotifications } from '../../context/NotificationContext';
@@ -30,9 +31,16 @@ import {
   subscribeToPublications,
   subscribeToReels,
   subscribeToUsers,
+  subscribeToFriendRequests,
+  subscribeToSentFriendRequests,
+  subscribeToFriendships,
   sendFriendRequest,
+  acceptFriendRequest,
+  cancelFriendRequest,
+  removeFriendship,
+  toggleFollowUser,
 } from '../../firebase/firestoreService';
-import type { Post, Reel, UserProfile } from '../../firebase/types';
+import type { Post, Reel, UserProfile, FriendRequest } from '../../firebase/types';
 
 interface ProfileViewProps {
   targetUserId?: string | null;
@@ -58,8 +66,13 @@ export function ProfileView({
   const [posts, setPosts] = useState<Post[]>([]);
   const [reels, setReels] = useState<Reel[]>([]);
   const [copiedShare, setCopiedShare] = useState(false);
-  const [hasSentFriendRequest, setHasSentFriendRequest] = useState(false);
-  const [isFollowed, setIsFollowed] = useState(false);
+  
+  // Real-time friendship state
+  const [sentRequests, setSentRequests] = useState<FriendRequest[]>([]);
+  const [receivedRequests, setReceivedRequests] = useState<FriendRequest[]>([]);
+  const [friendships, setFriendships] = useState<FriendRequest[]>([]);
+  const [isFollowing, setIsFollowing] = useState(false);
+  const [friendActionLoading, setFriendActionLoading] = useState(false);
 
   // Subscribe to all users to resolve target profile
   useEffect(() => {
@@ -73,6 +86,30 @@ export function ProfileView({
     ? userProfile || undefined
     : allUsers.find((u) => u.uid === targetUserId) || userProfile || undefined;
 
+  // Listen to friendships and requests for current user
+  useEffect(() => {
+    if (!userProfile) return;
+
+    const unsubSent = subscribeToSentFriendRequests(userProfile.uid, (reqs) => {
+      setSentRequests(reqs);
+    });
+
+    const unsubRecv = subscribeToFriendRequests(userProfile.uid, (reqs) => {
+      setReceivedRequests(reqs);
+    });
+
+    const unsubFriends = subscribeToFriendships(userProfile.uid, (friends) => {
+      setFriendships(friends);
+    });
+
+    return () => {
+      unsubSent && unsubSent();
+      unsubRecv && unsubRecv();
+      unsubFriends && unsubFriends();
+    };
+  }, [userProfile?.uid]);
+
+  // Load posts & reels for viewed profile
   useEffect(() => {
     if (!viewedProfile) return;
 
@@ -90,6 +127,16 @@ export function ProfileView({
     };
   }, [viewedProfile?.uid]);
 
+  // Friendship relations
+  const isFriend = friendships.some(
+    (f) =>
+      (f.senderId === userProfile?.uid && f.receiverId === viewedProfile?.uid) ||
+      (f.receiverId === userProfile?.uid && f.senderId === viewedProfile?.uid)
+  );
+
+  const existingSentRequest = sentRequests.find((r) => r.receiverId === viewedProfile?.uid);
+  const existingReceivedRequest = receivedRequests.find((r) => r.senderId === viewedProfile?.uid);
+
   const handleShareProfile = () => {
     if (viewedProfile && navigator.clipboard) {
       navigator.clipboard.writeText(`${window.location.origin}/#user-${viewedProfile.uid}`);
@@ -98,18 +145,85 @@ export function ProfileView({
     }
   };
 
-  const handleAddFriend = async () => {
+  const handleSendFriendRequest = async () => {
     if (!userProfile) {
       onOpenAuthModal();
       return;
     }
     if (!viewedProfile) return;
 
-    setHasSentFriendRequest(true);
+    setFriendActionLoading(true);
     try {
       await sendFriendRequest(userProfile, viewedProfile);
     } catch (err) {
       console.error('Error sending friend request:', err);
+    } finally {
+      setFriendActionLoading(false);
+    }
+  };
+
+  const handleCancelRequest = async () => {
+    if (!existingSentRequest) return;
+    setFriendActionLoading(true);
+    try {
+      await cancelFriendRequest(existingSentRequest.id);
+    } catch (err) {
+      console.error('Error canceling request:', err);
+    } finally {
+      setFriendActionLoading(false);
+    }
+  };
+
+  const handleAcceptRequest = async () => {
+    if (!existingReceivedRequest) return;
+    setFriendActionLoading(true);
+    try {
+      await acceptFriendRequest(
+        existingReceivedRequest.id,
+        existingReceivedRequest.senderId,
+        existingReceivedRequest.receiverId
+      );
+    } catch (err) {
+      console.error('Error accepting friend request:', err);
+    } finally {
+      setFriendActionLoading(false);
+    }
+  };
+
+  const handleRemoveFriend = async () => {
+    if (!userProfile || !viewedProfile) return;
+    if (!window.confirm(`Retirer ${viewedProfile.displayName} de votre liste d'amis ?`)) return;
+
+    const friendship = friendships.find(
+      (f) =>
+        (f.senderId === userProfile.uid && f.receiverId === viewedProfile.uid) ||
+        (f.receiverId === userProfile.uid && f.senderId === viewedProfile.uid)
+    );
+    if (!friendship) return;
+
+    setFriendActionLoading(true);
+    try {
+      await removeFriendship(friendship.id, userProfile.uid, viewedProfile.uid);
+    } catch (err) {
+      console.error('Error removing friend:', err);
+    } finally {
+      setFriendActionLoading(false);
+    }
+  };
+
+  const handleToggleFollow = async () => {
+    if (!userProfile) {
+      onOpenAuthModal();
+      return;
+    }
+    if (!viewedProfile) return;
+
+    const nextState = !isFollowing;
+    setIsFollowing(nextState);
+    try {
+      await toggleFollowUser(userProfile.uid, viewedProfile.uid, !nextState);
+    } catch (err) {
+      console.error('Error updating follow:', err);
     }
   };
 
@@ -235,27 +349,51 @@ export function ProfileView({
                 </>
               ) : (
                 <>
-                  <button
-                    onClick={handleAddFriend}
-                    disabled={hasSentFriendRequest}
-                    className={`px-4 py-2 text-xs font-semibold rounded-xl transition flex items-center gap-1.5 ${
-                      hasSentFriendRequest
-                        ? 'bg-slate-200 text-slate-600'
-                        : 'bg-blue-600 hover:bg-blue-700 text-white shadow-xs'
-                    }`}
-                  >
-                    {hasSentFriendRequest ? (
-                      <>
-                        <Check className="w-3.5 h-3.5" />
-                        <span>Demande envoyée</span>
-                      </>
-                    ) : (
-                      <>
-                        <UserPlus className="w-3.5 h-3.5" />
-                        <span>Ajouter en ami</span>
-                      </>
-                    )}
-                  </button>
+                  {/* FRIENDSHIP STATUS BUTTON */}
+                  {isFriend ? (
+                    <div className="flex items-center gap-1">
+                      <span className="px-3.5 py-2 bg-emerald-50 text-emerald-700 border border-emerald-200 text-xs font-semibold rounded-xl flex items-center gap-1.5">
+                        <UserCheck className="w-3.5 h-3.5" />
+                        <span>Amis</span>
+                      </span>
+                      <button
+                        onClick={handleRemoveFriend}
+                        disabled={friendActionLoading}
+                        className="p-2 bg-slate-100 hover:bg-rose-50 hover:text-rose-600 text-slate-600 rounded-xl transition"
+                        title="Retirer des amis"
+                      >
+                        <UserMinus className="w-4 h-4" />
+                      </button>
+                    </div>
+                  ) : existingReceivedRequest ? (
+                    <button
+                      onClick={handleAcceptRequest}
+                      disabled={friendActionLoading}
+                      className="px-4 py-2 bg-blue-600 hover:bg-blue-700 text-white text-xs font-semibold rounded-xl transition flex items-center gap-1.5 shadow-xs"
+                    >
+                      <Check className="w-3.5 h-3.5" />
+                      <span>Accepter la demande</span>
+                    </button>
+                  ) : existingSentRequest ? (
+                    <button
+                      onClick={handleCancelRequest}
+                      disabled={friendActionLoading}
+                      className="px-4 py-2 bg-slate-200 hover:bg-slate-300 text-slate-700 text-xs font-semibold rounded-xl transition flex items-center gap-1.5"
+                      title="Annuler l'invitation"
+                    >
+                      <X className="w-3.5 h-3.5 text-slate-500" />
+                      <span>Demande envoyée (Annuler)</span>
+                    </button>
+                  ) : (
+                    <button
+                      onClick={handleSendFriendRequest}
+                      disabled={friendActionLoading}
+                      className="px-4 py-2 bg-blue-600 hover:bg-blue-700 text-white text-xs font-semibold rounded-xl transition flex items-center gap-1.5 shadow-xs"
+                    >
+                      <UserPlus className="w-3.5 h-3.5" />
+                      <span>Ajouter en ami</span>
+                    </button>
+                  )}
 
                   {onStartChatWithUser && (
                     <button
@@ -268,17 +406,22 @@ export function ProfileView({
                   )}
 
                   <button
-                    onClick={() => setIsFollowed(!isFollowed)}
-                    className="px-3.5 py-2 bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs font-semibold rounded-xl transition"
+                    onClick={handleToggleFollow}
+                    className={`px-3.5 py-2 text-xs font-semibold rounded-xl border transition ${
+                      isFollowing
+                        ? 'bg-blue-50 text-blue-700 border-blue-200'
+                        : 'bg-white hover:bg-slate-100 text-slate-700 border-slate-200'
+                    }`}
                   >
-                    {isFollowed ? 'Abonné' : "S'abonner"}
+                    {isFollowing ? 'Abonné' : "S'abonner"}
                   </button>
 
                   <button
                     onClick={handleShareProfile}
                     className="p-2 bg-slate-100 hover:bg-slate-200 text-slate-700 rounded-xl transition"
+                    title="Partager le profil"
                   >
-                    <Share2 className="w-4 h-4" />
+                    {copiedShare ? <Check className="w-4 h-4 text-emerald-600" /> : <Share2 className="w-4 h-4" />}
                   </button>
                 </>
               )}

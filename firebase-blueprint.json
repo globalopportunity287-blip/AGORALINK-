@@ -30,7 +30,7 @@
     },
     "Publication": {
       "title": "Publication",
-      "description": "Publication du fil d'actualités avec réactions Facebook et partage",
+      "description": "Publication du fil d'actualités avec réactions Facebook, photos, vidéos, dégradés et partage",
       "type": "object",
       "properties": {
         "id": { "type": "string", "maxLength": 128 },
@@ -38,16 +38,22 @@
         "authorName": { "type": "string", "maxLength": 100 },
         "authorPhoto": { "type": "string", "maxLength": 1024 },
         "authorRole": { "type": "string", "maxLength": 32 },
-        "content": { "type": "string", "maxLength": 3000 },
-        "mediaUrl": { "type": "string", "maxLength": 1024 },
-        "mediaType": { "type": "string", "enum": ["image", "none"] },
+        "content": { "type": "string", "maxLength": 5000 },
+        "mediaUrl": { "type": "string" },
+        "mediaType": { "type": "string", "enum": ["image", "video", "none"] },
+        "bgGradient": { "type": "string", "maxLength": 200 },
+        "privacy": { "type": "string", "enum": ["public", "friends", "only_me"] },
+        "isAnnouncement": { "type": "boolean" },
+        "announcementPriority": { "type": "string", "enum": ["info", "nouveaute", "urgent"] },
         "reactions": { "type": "object" },
+        "reactionsCount": { "type": "object" },
         "likesCount": { "type": "number" },
         "commentsCount": { "type": "number" },
         "sharesCount": { "type": "number" },
         "sharedPost": { "type": "object" },
         "tags": { "type": "array" },
         "isFlagged": { "type": "boolean" },
+        "isEdited": { "type": "boolean" },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
@@ -72,21 +78,44 @@
     },
     "Story": {
       "title": "Story",
-      "description": "Story éphémère (24h) texte dégradé ou image",
+      "description": "Story éphémère (24h) texte dégradé, image ou vidéo",
       "type": "object",
       "properties": {
         "id": { "type": "string", "maxLength": 128 },
         "authorId": { "type": "string", "maxLength": 128 },
         "authorName": { "type": "string", "maxLength": 100 },
         "authorPhoto": { "type": "string", "maxLength": 1024 },
-        "type": { "type": "string", "enum": ["text", "image"] },
+        "type": { "type": "string", "enum": ["text", "image", "video"] },
         "content": { "type": "string", "maxLength": 500 },
-        "mediaUrl": { "type": "string", "maxLength": 1024 },
+        "mediaUrl": { "type": "string" },
         "gradient": { "type": "string", "maxLength": 200 },
+        "viewsCount": { "type": "number" },
+        "viewers": { "type": "array" },
+        "reactions": { "type": "object" },
         "createdAt": { "type": "string", "format": "date-time" },
         "expiresAt": { "type": "string", "format": "date-time" }
       },
       "required": ["id", "authorId", "authorName", "type"]
+    },
+    "Annonce": {
+      "title": "Annonce",
+      "description": "Annonce officielle de l'administration diffusée à tous les utilisateurs",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "authorId": { "type": "string", "maxLength": 128 },
+        "authorName": { "type": "string", "maxLength": 100 },
+        "authorPhoto": { "type": "string", "maxLength": 1024 },
+        "title": { "type": "string", "maxLength": 200 },
+        "content": { "type": "string", "maxLength": 5000 },
+        "mediaUrl": { "type": "string" },
+        "mediaType": { "type": "string", "enum": ["image", "video", "none"] },
+        "priority": { "type": "string", "enum": ["info", "nouveaute", "urgent"] },
+        "pinned": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "authorId", "authorName", "title", "content"]
     },
     "DemandeAmi": {
       "title": "DemandeAmi",
@@ -211,7 +240,11 @@
     },
     "/notifications/{notificationId}": {
       "schema": { "$ref": "#/entities/Notification" },
-      "description": "Notifications et annonces globales"
+      "description": "Notifications et alertes en direct"
+    },
+    "/annonces/{annonceId}": {
+      "schema": { "$ref": "#/entities/Annonce" },
+      "description": "Annonces officielles de l'administration AgoraLink"
     }
   }
 }

@@ -15,6 +15,8 @@ import {
   Image,
   RefreshCw,
   ShieldAlert,
+  Megaphone,
+  Pin,
 } from 'lucide-react';
 import { AuthProvider, useAuth } from './context/AuthContext';
 import { NotificationProvider, useNotifications } from './context/NotificationContext';
@@ -37,20 +39,25 @@ import { AdminPanel } from './components/admin/AdminPanel';
 import { AuthModal } from './components/auth/AuthModal';
 import { MfaModal } from './components/auth/MfaModal';
 import { SearchModal } from './components/common/SearchModal';
-import { subscribeToPublications, subscribeToFavorites } from './firebase/firestoreService';
+import {
+  subscribeToPublications,
+  subscribeToFavorites,
+  subscribeToAnnouncements,
+} from './firebase/firestoreService';
 import { checkAndSeedRealisticProfiles } from './firebase/seedRealisticCommunity';
-import type { Post, UserProfile } from './firebase/types';
+import type { Post, UserProfile, Annonce } from './firebase/types';
 
 function MainAppContent() {
   const { userProfile, isAdmin, loading } = useAuth();
 
   // Navigation states
   const [currentTab, setCurrentTab] = useState<string>('Accueil');
-  const [feedFilter, setFeedFilter] = useState<'all' | 'trending' | 'favorites'>('all');
+  const [feedFilter, setFeedFilter] = useState<'all' | 'announcements' | 'trending' | 'favorites'>('all');
   const [selectedTargetUserId, setSelectedTargetUserId] = useState<string | null>(null);
 
-  // Posts & Favorites in feed
+  // Posts, Announcements & Favorites in feed
   const [posts, setPosts] = useState<Post[]>([]);
+  const [announcements, setAnnouncements] = useState<Annonce[]>([]);
   const [favorites, setFavorites] = useState<string[]>([]);
   const [selectedChatMember, setSelectedChatMember] = useState<UserProfile | null>(null);
 
@@ -75,6 +82,14 @@ function MainAppContent() {
       setPosts(allPosts);
     });
     return () => unsubPosts && unsubPosts();
+  }, []);
+
+  // Real-time Firestore announcements listener
+  useEffect(() => {
+    const unsubAnn = subscribeToAnnouncements((allAnn) => {
+      setAnnouncements(allAnn);
+    });
+    return () => unsubAnn && unsubAnn();
   }, []);
 
   // Real-time Firestore favorites listener
@@ -116,11 +131,16 @@ function MainAppContent() {
 
   // Filtered posts logic
   let displayPosts = [...posts];
-  if (feedFilter === 'trending') {
+  if (feedFilter === 'announcements') {
+    displayPosts = displayPosts.filter((p) => p.isAnnouncement);
+  } else if (feedFilter === 'trending') {
     displayPosts.sort((a, b) => (b.likesCount || 0) - (a.likesCount || 0));
   } else if (feedFilter === 'favorites') {
     displayPosts = displayPosts.filter((p) => favorites.includes(p.id));
   }
+
+  // Active pinned announcement to showcase at top
+  const pinnedAnnouncement = announcements.find((a) => a.pinned);
 
   return (
     <div className="min-h-screen bg-slate-50 text-slate-900 flex flex-col antialiased">
@@ -161,7 +181,44 @@ function MainAppContent() {
                   <StoryBar />
                 </div>
 
-                {/* INLINE CREATE POST TRIGGER BOX */}
+                {/* PINNED ANNOUNCEMENT BANNER FOR ALL CREATED ACCOUNTS */}
+                {pinnedAnnouncement && (
+                  <div className="rounded-3xl p-4 bg-gradient-to-r from-amber-500 via-amber-600 to-indigo-700 text-white shadow-md flex items-start justify-between gap-3 animate-fade-in">
+                    <div className="flex items-start gap-3">
+                      <div className="p-2.5 rounded-2xl bg-white/20 text-white shrink-0 mt-0.5">
+                        <Megaphone className="w-5 h-5" />
+                      </div>
+                      <div>
+                        <div className="flex items-center gap-2 flex-wrap mb-1">
+                          <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-amber-300 text-amber-950 uppercase tracking-wide">
+                            {pinnedAnnouncement.priority === 'urgent'
+                              ? '🚨 Urgent'
+                              : pinnedAnnouncement.priority === 'nouveaute'
+                              ? '🚀 Nouveauté'
+                              : 'ℹ️ Annonce Officielle'}
+                          </span>
+                          <span className="text-[11px] text-amber-100 flex items-center gap-1">
+                            <Pin className="w-3 h-3" />
+                            Épinglée par la Direction
+                          </span>
+                        </div>
+                        <h3 className="text-sm font-bold text-white">{pinnedAnnouncement.title}</h3>
+                        <p className="text-xs text-amber-100 line-clamp-2 mt-0.5">
+                          {pinnedAnnouncement.content}
+                        </p>
+                      </div>
+                    </div>
+
+                    <button
+                      onClick={() => setFeedFilter('announcements')}
+                      className="px-3 py-1.5 rounded-xl bg-white/20 hover:bg-white/30 text-white text-xs font-semibold whitespace-nowrap transition shrink-0"
+                    >
+                      Voir tout
+                    </button>
+                  </div>
+                )}
+
+                {/* INLINE CREATE POST TRIGGER BOX (FACEBOOK STYLE) */}
                 <div className="bg-white rounded-3xl border border-slate-200/90 p-4 shadow-xs">
                   <div className="flex items-center gap-3">
                     <img
@@ -189,7 +246,7 @@ function MainAppContent() {
                         else setIsCreatePostOpen(true);
                       }}
                       className="p-2.5 rounded-2xl bg-blue-50 text-blue-600 hover:bg-blue-100 transition shrink-0"
-                      title="Ajouter une image"
+                      title="Partager une photo ou vidéo"
                     >
                       <Image className="w-5 h-5" />
                     </button>
@@ -197,11 +254,11 @@ function MainAppContent() {
                 </div>
 
                 {/* FEED SEGMENTED FILTERS */}
-                <div className="flex items-center justify-between px-1">
-                  <div className="flex items-center gap-1.5 p-1 bg-slate-100 rounded-2xl">
+                <div className="flex items-center justify-between px-1 flex-wrap gap-2">
+                  <div className="flex items-center gap-1.5 p-1 bg-slate-100 rounded-2xl overflow-x-auto no-scrollbar max-w-full">
                     <button
                       onClick={() => setFeedFilter('all')}
-                      className={`flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-xl transition ${
+                      className={`flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-xl transition shrink-0 ${
                         feedFilter === 'all'
                           ? 'bg-white text-blue-600 shadow-xs'
                           : 'text-slate-600 hover:text-slate-900'
@@ -212,8 +269,20 @@ function MainAppContent() {
                     </button>
 
                     <button
+                      onClick={() => setFeedFilter('announcements')}
+                      className={`flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-xl transition shrink-0 ${
+                        feedFilter === 'announcements'
+                          ? 'bg-amber-500 text-white shadow-xs'
+                          : 'text-amber-800 bg-amber-50 hover:bg-amber-100'
+                      }`}
+                    >
+                      <Megaphone className="w-3.5 h-3.5" />
+                      <span>Annonces ({posts.filter((p) => p.isAnnouncement).length})</span>
+                    </button>
+
+                    <button
                       onClick={() => setFeedFilter('trending')}
-                      className={`flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-xl transition ${
+                      className={`flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-xl transition shrink-0 ${
                         feedFilter === 'trending'
                           ? 'bg-white text-blue-600 shadow-xs'
                           : 'text-slate-600 hover:text-slate-900'
@@ -225,7 +294,7 @@ function MainAppContent() {
 
                     <button
                       onClick={() => setFeedFilter('favorites')}
-                      className={`flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-xl transition ${
+                      className={`flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-xl transition shrink-0 ${
                         feedFilter === 'favorites'
                           ? 'bg-white text-blue-600 shadow-xs'
                           : 'text-slate-600 hover:text-slate-900'
@@ -387,7 +456,7 @@ function MainAppContent() {
               </div>
               <div className="text-left">
                 <p className="text-sm text-slate-900 font-bold">Nouvelle Publication</p>
-                <p className="text-[11px] text-slate-500 font-normal">Partager un texte ou une photo</p>
+                <p className="text-[11px] text-slate-500 font-normal">Texte pur, photo galerie, vidéo ou dégradé</p>
               </div>
             </button>
 
