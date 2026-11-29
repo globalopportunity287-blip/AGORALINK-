@@ -194,8 +194,9 @@ export function AdminPanel({ onBack }: AdminPanelProps) {
       setEditingAnnonce(null);
       setActionSuccessMessage('Annonce mise à jour avec succès.');
       setTimeout(() => setActionSuccessMessage(null), 4000);
-    } catch (err) {
+    } catch (err: any) {
       console.error('Error updating announcement:', err);
+      setActionErrorMessage(err?.message || "Erreur lors de la mise à jour de l'annonce.");
     } finally {
       setIsSavingEdit(false);
     }
@@ -203,50 +204,60 @@ export function AdminPanel({ onBack }: AdminPanelProps) {
 
   const handleDeleteAnnouncement = async (annonceId: string) => {
     if (!window.confirm('Supprimer définitivement cette annonce officielle ?')) return;
+    setActionErrorMessage(null);
     try {
       await deleteAnnouncement(annonceId);
       setActionSuccessMessage('Annonce supprimée de la base de données.');
       setTimeout(() => setActionSuccessMessage(null), 4000);
-    } catch (err) {
+    } catch (err: any) {
       console.error('Error deleting announcement:', err);
+      setActionErrorMessage(err?.message || "Erreur lors de la suppression de l'annonce.");
     }
   };
 
   // Handlers for Member Management
   const handleToggleRole = async (targetUid: string, currentRole: string) => {
     const newRole = currentRole === 'admin' ? 'member' : 'admin';
+    setActionErrorMessage(null);
     try {
       await adminUpdateUserRole(targetUid, newRole);
-    } catch (err) {
+    } catch (err: any) {
       console.error('Error updating role:', err);
+      setActionErrorMessage(err?.message || 'Erreur lors du changement de rôle.');
     }
   };
 
   const handleToggleStatus = async (targetUid: string, currentStatus: string) => {
     const newStatus = currentStatus === 'suspended' ? 'active' : 'suspended';
+    setActionErrorMessage(null);
     try {
       await adminUpdateUserStatus(targetUid, newStatus);
-    } catch (err) {
+    } catch (err: any) {
       console.error('Error updating status:', err);
+      setActionErrorMessage(err?.message || 'Erreur lors de la mise à jour du statut.');
     }
   };
 
   // Handlers for Moderation
   const handleDeletePost = async (postId: string, authorId?: string) => {
     if (!window.confirm('Supprimer définitivement cette publication ?')) return;
+    setActionErrorMessage(null);
     try {
       await deletePublication(postId, authorId);
-    } catch (err) {
+    } catch (err: any) {
       console.error('Error deleting post:', err);
+      setActionErrorMessage(err?.message || 'Erreur lors de la suppression de la publication.');
     }
   };
 
   const handleDeleteReel = async (reelId: string, authorId?: string) => {
     if (!window.confirm('Supprimer définitivement ce Reel ?')) return;
+    setActionErrorMessage(null);
     try {
       await deleteReel(reelId, authorId);
-    } catch (err) {
+    } catch (err: any) {
       console.error('Error deleting reel:', err);
+      setActionErrorMessage(err?.message || 'Erreur lors de la suppression du Reel.');
     }
   };
 

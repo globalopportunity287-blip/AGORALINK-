@@ -1,4 +1,4 @@
-import { upload, uploadPresigned } from '@vercel/blob/client';
+import { uploadPresigned } from '@vercel/blob/client';
 import { apiFetch, getAuthToken } from '../services/authTokenStore';
 import { realtimeClient } from '../services/realtimeClient';
 import type {
@@ -24,6 +24,9 @@ interface BlobStatusResponse {
   configured: boolean;
   mode: 'oidc' | 'token' | 'local';
   directUpload: boolean;
+  backendUpload?: boolean;
+  maxUploadBytes?: number;
+  storeName?: string;
 }
 
 let cachedBlobStatus: { value: BlobStatusResponse; fetchedAt: number } | null = null;
@@ -38,7 +41,7 @@ async function fetchBlobStatus(): Promise<BlobStatusResponse> {
     cachedBlobStatus = { value: status, fetchedAt: now };
     return status;
   } catch {
-    return { configured: false, mode: 'local', directUpload: false };
+    return { configured: false, mode: 'local', directUpload: false, backendUpload: true };
   }
 }
 
@@ -172,16 +175,48 @@ function generateBlobPathname(file: File): string {
 export async function uploadDataUrl(
   dataUrl: string,
   fileName?: string
-): Promise<{ url: string; mediaType: 'image' | 'video'; fileName: string }> {
+): Promise<{ url: string; proxyUrl?: string; pathname?: string; mediaType: 'image' | 'video'; fileName: string }> {
   return apiFetch('/api/media/upload', {
     method: 'POST',
     body: JSON.stringify({ dataUrl, fileName }),
   });
 }
 
+async function uploadRawFileViaBackend(
+  file: File,
+  token: string,
+  contentType: string
+): Promise<{ url: string; proxyUrl?: string; pathname?: string; mediaType: 'image' | 'video'; fileName: string }> {
+  const response = await fetch('/api/media/upload-file', {
+    method: 'POST',
+    headers: {
+      Authorization: `Bearer ${token}`,
+      'Content-Type': contentType,
+      'X-File-Name': encodeURIComponent(file.name || 'media'),
+    },
+    body: file,
+  });
+
+  const text = await response.text();
+  let data: any = {};
+  if (text) {
+    try {
+      data = JSON.parse(text);
+    } catch {
+      data = { error: text };
+    }
+  }
+
+  if (!response.ok) {
+    throw new Error(data?.error || `Erreur lors du téléversement (${response.status}).`);
+  }
+
+  return data;
+}
+
 export async function uploadMediaFile(
   file: File
-): Promise<{ url: string; mediaType: 'image' | 'video'; fileName: string }> {
+): Promise<{ url: string; proxyUrl?: string; pathname?: string; mediaType: 'image' | 'video'; fileName: string }> {
   const isImage = file.type.startsWith('image/');
   const isVideo = file.type.startsWith('video/');
   if (!isImage && !isVideo) {
@@ -193,50 +228,45 @@ export async function uploadMediaFile(
     throw new Error('Fichier trop volumineux (maximum 50 Mo).');
   }
 
-  const preparedFile = isImage ? await compressImageToFile(file, 1080, 0.82) : file;
   const token = getAuthToken();
+  if (!token) {
+    throw new Error('Veuillez vous connecter pour téléverser un fichier.');
+  }
+
+  const preparedFile = isImage ? await compressImageToFile(file, 1080, 0.82) : file;
+  const contentType = preparedFile.type || (isVideo ? 'video/mp4' : 'image/jpeg');
   const status = await fetchBlobStatus();
 
-  // Direct client-to-Vercel-Blob upload using OIDC presigned URL or client token when enabled
-  if (status.directUpload && token) {
+  // Direct client-to-Vercel-Blob upload ONLY when OIDC presigned flow is active (no static token ever leaves the server)
+  if (status.mode === 'oidc' && status.directUpload) {
     const pathname = generateBlobPathname(preparedFile);
     const multipart = preparedFile.size > 4.5 * 1024 * 1024;
-    const commonOpts = {
-      access: 'public' as const,
+    return await uploadPresigned(pathname, preparedFile, {
+      access: 'public',
       handleUploadUrl: '/api/blob/upload',
       headers: {
         Authorization: `Bearer ${token}`,
       },
-      contentType: preparedFile.type || (isVideo ? 'video/mp4' : 'image/jpeg'),
+      contentType,
       multipart,
-    };
-
-    try {
-      const result =
-        status.mode === 'oidc'
-          ? await uploadPresigned(pathname, preparedFile, commonOpts)
-          : await upload(pathname, preparedFile, commonOpts);
-      return {
-        url: result.url,
-        mediaType: isVideo ? 'video' : 'image',
-        fileName: preparedFile.name || file.name,
-      };
-    } catch (err: any) {
-      // Fall back to server upload only if file fits within server limit and direct upload is unavailable
-      if (preparedFile.size > 14 * 1024 * 1024) {
-        throw new Error(err?.message || 'Erreur lors du téléversement direct vers Vercel Blob.');
-      }
-    }
+    }).then((result) => ({
+      url: result.url,
+      proxyUrl: `/api/media/file/${result.pathname}`,
+      pathname: result.pathname,
+      mediaType: isVideo ? ('video' as const) : ('image' as const),
+      fileName: preparedFile.name || file.name,
+    }));
   }
 
-  if (preparedFile.size > 15 * 1024 * 1024) {
-    throw new Error('La taille du fichier dépasse 15 Mo sans téléversement direct Vercel Blob.');
-  }
+  // Primary secure backend upload (uses server-side BLOB_READ_WRITE_TOKEN or OIDC or local /uploads)
+  return uploadRawFileViaBackend(preparedFile, token, contentType);
+}
 
-  const dataUrl = isImage
-    ? await compressImageFile(preparedFile, 1080, 0.82)
-    : await readMediaFileAsDataUrl(preparedFile);
-  return uploadDataUrl(dataUrl, preparedFile.name || file.name);
+export async function listUploadedMediaFiles(): Promise<{
+  files: Array<{ pathname: string; url: string; proxyUrl: string; size: number; uploadedAt: string }>;
+  hasMore: boolean;
+}> {
+  return apiFetch('/api/media/files');
 }
 
 // ================= USER OPERATIONS =================

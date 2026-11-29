@@ -3,6 +3,7 @@ import crypto from 'crypto';
 import fs from 'fs';
 import path from 'path';
 import http from 'http';
+import { Readable } from 'stream';
 import express, { type Request, type Response, type NextFunction } from 'express';
 import { createServer as createViteServer } from 'vite';
 import {
@@ -21,8 +22,12 @@ import * as queries from './src/db/queries.ts';
 import {
   ALLOWED_MEDIA_MIME,
   MAX_UPLOAD_BYTES,
+  MAX_DIRECT_BLOB_BYTES,
   getBlobStatus,
   uploadBufferToStorage,
+  retrieveMediaFromStorage,
+  listStoredMedia,
+  getStoredMediaMetadata,
   handleClientBlobUpload,
 } from './src/lib/vercelBlob.ts';
 
@@ -36,7 +41,11 @@ function isSafeMediaUrl(raw: unknown): string | undefined {
   if (typeof raw !== 'string') return undefined;
   const trimmed = raw.trim();
   if (!trimmed) return undefined;
-  if ((trimmed.startsWith('/uploads/') || trimmed.startsWith('/assets/')) && !trimmed.includes('..') && !trimmed.includes('\\')) {
+  if (
+    (trimmed.startsWith('/uploads/') || trimmed.startsWith('/assets/') || trimmed.startsWith('/api/media/file/')) &&
+    !trimmed.includes('..') &&
+    !trimmed.includes('\\')
+  ) {
     return trimmed;
   }
   try {
@@ -269,7 +278,7 @@ async function startServer() {
     })
   );
 
-  // ================= MEDIA UPLOAD (Vercel Blob OIDC OR Token OR Confined /uploads) =================
+  // ================= MEDIA UPLOAD & RETRIEVAL (Vercel Blob agoralink01-blob OR Confined /uploads) =================
   app.get(
     '/api/blob/status',
     asyncHandler(async (req, res) => {
@@ -294,6 +303,56 @@ async function startServer() {
             return null;
           }
         },
+      });
+    })
+  );
+
+  app.post(
+    '/api/media/upload-file',
+    requireAuth,
+    express.raw({ type: '*/*', limit: '50mb' }),
+    asyncHandler(async (req: AuthRequest, res) => {
+      const rawContentType = typeof req.headers['content-type'] === 'string' ? req.headers['content-type'] : '';
+      const mime = rawContentType.split(';')[0].trim().toLowerCase();
+      const spec = ALLOWED_MEDIA_MIME[mime];
+      if (!spec) {
+        return res.status(415).json({ error: 'Type de fichier non supporté. Utilisez une image ou une vidéo valide.' });
+      }
+
+      const buffer = Buffer.isBuffer(req.body) ? req.body : Buffer.alloc(0);
+      if (buffer.length === 0) {
+        return res.status(400).json({ error: 'Fichier vide ou invalide.' });
+      }
+      if (buffer.length > MAX_DIRECT_BLOB_BYTES) {
+        return res.status(413).json({ error: 'La taille du fichier dépasse la limite autorisée (50 Mo).' });
+      }
+
+      const rawHeaderName = typeof req.headers['x-file-name'] === 'string' ? req.headers['x-file-name'] : undefined;
+      let decodedName: string | undefined;
+      if (rawHeaderName) {
+        try {
+          decodedName = decodeURIComponent(rawHeaderName);
+        } catch {
+          decodedName = rawHeaderName;
+        }
+      }
+
+      const uploaded = await uploadBufferToStorage({
+        buffer,
+        mime,
+        originalFileName: decodedName,
+        ownerUid: req.user!.uid,
+        req,
+        uploadsDir: UPLOADS_DIR,
+      });
+
+      return res.json({
+        url: uploaded.url,
+        proxyUrl: uploaded.proxyUrl,
+        pathname: uploaded.pathname,
+        mediaType: uploaded.mediaType,
+        fileName: uploaded.fileName,
+        storage: uploaded.storage,
       });
     })
   );
@@ -325,13 +384,121 @@ async function startServer() {
         buffer,
         mime,
         originalFileName: typeof fileName === 'string' ? fileName : undefined,
+        ownerUid: req.user!.uid,
         req,
         uploadsDir: UPLOADS_DIR,
       });
       return res.json({
         url: uploaded.url,
+        proxyUrl: uploaded.proxyUrl,
+        pathname: uploaded.pathname,
         mediaType: uploaded.mediaType,
         fileName: uploaded.fileName,
+        storage: uploaded.storage,
+      });
+    })
+  );
+
+  const serveBackendMedia = asyncHandler(async (req: Request, res: Response) => {
+    const rawFromParam = typeof req.params[0] === 'string' ? req.params[0] : '';
+    const rawFromQuery = typeof req.query.pathname === 'string' ? req.query.pathname : '';
+    const rawPathname = rawFromParam || rawFromQuery;
+
+    if (!rawPathname) {
+      return res.status(400).json({ error: 'Chemin du fichier requis.' });
+    }
+
+    const ifNoneMatch = typeof req.headers['if-none-match'] === 'string' ? req.headers['if-none-match'] : undefined;
+    const mediaResult = await retrieveMediaFromStorage({
+      rawPathname,
+      req,
+      uploadsDir: UPLOADS_DIR,
+      ifNoneMatch,
+    });
+
+    if (!mediaResult) {
+      return res.status(404).json({ error: 'Fichier introuvable.' });
+    }
+
+    if (mediaResult.kind === 'not-modified') {
+      if (mediaResult.etag) res.setHeader('ETag', mediaResult.etag);
+      if (mediaResult.cacheControl) res.setHeader('Cache-Control', mediaResult.cacheControl);
+      return res.status(304).end();
+    }
+
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+
+    if (mediaResult.kind === 'local') {
+      res.setHeader('Content-Type', mediaResult.contentType);
+      res.setHeader('Cache-Control', 'public, max-age=86400');
+      return res.sendFile(mediaResult.filePath);
+    }
+
+    res.setHeader('Content-Type', mediaResult.contentType);
+    if (typeof mediaResult.contentLength === 'number' && mediaResult.contentLength > 0) {
+      res.setHeader('Content-Length', String(mediaResult.contentLength));
+    }
+    if (mediaResult.etag) res.setHeader('ETag', mediaResult.etag);
+    if (mediaResult.cacheControl) res.setHeader('Cache-Control', mediaResult.cacheControl);
+    if (mediaResult.contentDisposition) res.setHeader('Content-Disposition', mediaResult.contentDisposition);
+
+    const nodeStream = Readable.fromWeb(mediaResult.stream as any);
+    nodeStream.on('error', () => {
+      if (!res.headersSent) {
+        res.status(502).json({ error: 'Erreur lors de la lecture du fichier.' });
+      } else {
+        res.end();
+      }
+    });
+    return nodeStream.pipe(res);
+  });
+
+  app.get('/api/media/file/*', serveBackendMedia);
+  app.get('/api/media/file', serveBackendMedia);
+
+  app.get(
+    '/api/media/files',
+    requireAuth,
+    asyncHandler(async (req: AuthRequest, res) => {
+      const safeUid = req.user!.uid.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 64) || 'shared';
+      const prefix = req.user!.role === 'admin' && req.query.scope === 'all' ? 'agoralink' : `agoralink/${safeUid}`;
+      const limit = typeof req.query.limit === 'string' ? Number(req.query.limit) || 50 : 50;
+      const cursor = typeof req.query.cursor === 'string' && req.query.cursor ? req.query.cursor : undefined;
+      const data = await listStoredMedia({
+        req,
+        prefix,
+        limit,
+        cursor,
+        uploadsDir: UPLOADS_DIR,
+      });
+      return res.json(data);
+    })
+  );
+
+  app.get(
+    '/api/media/metadata',
+    requireAuth,
+    asyncHandler(async (req: AuthRequest, res) => {
+      const rawPathname = typeof req.query.pathname === 'string' ? req.query.pathname : '';
+      if (!rawPathname) {
+        return res.status(400).json({ error: 'Paramètre pathname requis.' });
+      }
+      const safeUid = req.user!.uid.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 64) || 'shared';
+      if (req.user!.role !== 'admin' && !rawPathname.replace(/^\/+/, '').startsWith(`agoralink/${safeUid}/`)) {
+        return res.status(403).json({ error: 'Accès refusé aux métadonnées de ce fichier.' });
+      }
+      const meta = await getStoredMediaMetadata({ rawPathname, req });
+      if (!meta) {
+        return res.status(404).json({ error: 'Métadonnées introuvables.' });
+      }
+      return res.json({
+        pathname: meta.pathname,
+        url: meta.url,
+        proxyUrl: `/api/media/file/${meta.pathname}`,
+        size: meta.size,
+        contentType: meta.contentType,
+        uploadedAt: meta.uploadedAt.toISOString(),
+        etag: meta.etag,
       });
     })
   );
@@ -1085,7 +1252,12 @@ async function startServer() {
     const msg = err instanceof Error ? err.message : '';
     const status =
       err?.status ||
-      (msg.includes('Non autorisé') || msg.includes('Accès refusé') || msg.includes('bloqué') || msg.includes('suspendu')
+      (msg.includes('Non autorisé') ||
+      msg.includes('Accès refusé') ||
+      msg.includes('bloqué') ||
+      msg.includes('suspendu') ||
+      msg.includes('propres messages') ||
+      msg.includes('n’appartenez pas')
         ? 403
         : msg.includes('introuvable')
         ? 404

@@ -59,8 +59,8 @@ export function EditPostModal({ post, isOpen, onClose, onPostUpdated }: EditPost
 
       if (onPostUpdated) onPostUpdated();
       onClose();
-    } catch (err) {
-      setErrorMsg('Erreur lors de la mise à jour de la publication.');
+    } catch (err: any) {
+      setErrorMsg(err?.message || 'Erreur lors de la mise à jour de la publication.');
     } finally {
       setIsSubmitting(false);
     }
