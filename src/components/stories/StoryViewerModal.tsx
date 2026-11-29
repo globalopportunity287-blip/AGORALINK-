@@ -48,11 +48,18 @@ export function StoryViewerModal({
 
   const duration = 5000; // 5 seconds per story
   const videoRef = useRef<HTMLVideoElement | null>(null);
+  const progressRef = useRef(0);
+  const onCloseRef = useRef(onClose);
+
+  useEffect(() => {
+    onCloseRef.current = onClose;
+  }, [onClose]);
 
   const quickReactions = ['👍', '❤️', '😂', '😮', '😢', '🔥', '👏', '🎉'];
 
   useEffect(() => {
     setCurrentIndex(initialIndex);
+    progressRef.current = 0;
     setProgress(0);
   }, [initialIndex, isOpen]);
 
@@ -73,24 +80,25 @@ export function StoryViewerModal({
 
   // Automated progress bar timer
   useEffect(() => {
-    if (!isOpen || isPaused || showViewersModal) return;
+    if (!isOpen || isPaused || showViewersModal || stories.length === 0) return;
 
     const intervalTime = 50;
     const step = (intervalTime / duration) * 100;
 
     const timer = setInterval(() => {
-      setProgress((prev) => {
-        if (prev >= 100) {
-          if (currentIndex < stories.length - 1) {
-            setCurrentIndex((c) => c + 1);
-            return 0;
-          } else {
-            onClose();
-            return 100;
-          }
+      const nextProgress = progressRef.current + step;
+      if (nextProgress >= 100) {
+        progressRef.current = 0;
+        setProgress(0);
+        if (currentIndex < stories.length - 1) {
+          setCurrentIndex((c) => c + 1);
+        } else {
+          onCloseRef.current();
         }
-        return prev + step;
-      });
+      } else {
+        progressRef.current = nextProgress;
+        setProgress(nextProgress);
+      }
     }, intervalTime);
 
     return () => clearInterval(timer);
@@ -99,9 +107,10 @@ export function StoryViewerModal({
   if (!isOpen || stories.length === 0 || !currentStory) return null;
 
   const handleNext = () => {
+    progressRef.current = 0;
+    setProgress(0);
     if (currentIndex < stories.length - 1) {
       setCurrentIndex((prev) => prev + 1);
-      setProgress(0);
     } else {
       onClose();
     }
@@ -109,8 +118,9 @@ export function StoryViewerModal({
 
   const handlePrev = () => {
     if (currentIndex > 0) {
-      setCurrentIndex((prev) => prev - 1);
+      progressRef.current = 0;
       setProgress(0);
+      setCurrentIndex((prev) => prev - 1);
     }
   };
 
