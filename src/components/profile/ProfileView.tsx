@@ -39,6 +39,7 @@ import {
   cancelFriendRequest,
   removeFriendship,
   toggleFollowUser,
+  getFollowingUserIds,
 } from '../../firebase/firestoreService';
 import type { Post, Reel, UserProfile, FriendRequest } from '../../firebase/types';
 
@@ -108,6 +109,20 @@ export function ProfileView({
       unsubFriends && unsubFriends();
     };
   }, [userProfile?.uid]);
+
+  useEffect(() => {
+    if (!userProfile || !viewedProfile || userProfile.uid === viewedProfile.uid) {
+      setIsFollowing(false);
+      return;
+    }
+    let active = true;
+    getFollowingUserIds().then((ids) => {
+      if (active) setIsFollowing(ids.includes(viewedProfile.uid));
+    });
+    return () => {
+      active = false;
+    };
+  }, [userProfile?.uid, viewedProfile?.uid]);
 
   // Load posts & reels for viewed profile
   useEffect(() => {

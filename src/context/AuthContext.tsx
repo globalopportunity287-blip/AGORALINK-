@@ -1,23 +1,16 @@
-import React, { createContext, useContext, useEffect, useState } from 'react';
+import React, { createContext, useContext, useEffect, useRef, useState } from 'react';
 import {
   type User as FirebaseUser,
   onAuthStateChanged,
-  signInWithEmailAndPassword,
-  createUserWithEmailAndPassword,
   signInWithPopup,
   signOut,
   sendEmailVerification,
-  updateProfile as updateFirebaseProfile,
 } from 'firebase/auth';
 import { auth, googleProvider } from '../firebase/firebase';
-import {
-  getUserProfile,
-  syncUserProfile,
-  updateUserProfile,
-  seedInitialCommunityDataIfEmpty,
-} from '../firebase/firestoreService';
-import { TEST_PROFILES } from '../firebase/seedRealisticCommunity';
-import type { UserProfile, UserRole } from '../firebase/types';
+import { updateUserProfile } from '../firebase/firestoreService';
+import type { UserProfile } from '../firebase/types';
+import { apiFetch, setAuthToken } from '../services/authTokenStore';
+import { realtimeClient } from '../services/realtimeClient';
 
 export const ADMIN_EMAIL = 'globalopportunity287@gmail.com';
 
@@ -47,91 +40,76 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   const [userProfile, setUserProfile] = useState<UserProfile | null>(null);
   const [loading, setLoading] = useState<boolean>(true);
   const [authError, setAuthError] = useState<string | null>(null);
+  const inFlightSyncRef = useRef<{ uid: string; promise: Promise<UserProfile> } | null>(null);
 
   const clearAuthError = () => setAuthError(null);
 
-  // Sync profile to Firestore and assign admin role automatically
-  const resolveAndSyncProfile = async (firebaseUser: FirebaseUser): Promise<UserProfile> => {
-    const isTargetAdmin =
-      firebaseUser.email?.toLowerCase().trim() === ADMIN_EMAIL.toLowerCase().trim();
-    const assignedRole: UserRole = isTargetAdmin ? 'admin' : 'member';
+  const syncFirebaseUserToPostgres = async (firebaseUser: FirebaseUser): Promise<UserProfile> => {
+    if (inFlightSyncRef.current && inFlightSyncRef.current.uid === firebaseUser.uid) {
+      return inFlightSyncRef.current.promise;
+    }
 
-    const existingProfile = await getUserProfile(firebaseUser.uid);
+    const syncPromise = (async () => {
+      const idToken = await firebaseUser.getIdToken();
+      const res = await apiFetch<{ token: string; profile: UserProfile }>('/api/auth/firebase-sync', {
+        method: 'POST',
+        tokenOverride: idToken,
+        body: JSON.stringify({
+          displayName: firebaseUser.displayName,
+          photoURL: firebaseUser.photoURL,
+        }),
+      });
+      setAuthToken(res.token);
+      setUserProfile(res.profile);
+      return res.profile;
+    })().finally(() => {
+      if (inFlightSyncRef.current?.uid === firebaseUser.uid) {
+        inFlightSyncRef.current = null;
+      }
+    });
 
-    const profileData: UserProfile = {
-      uid: firebaseUser.uid,
-      email: firebaseUser.email || '',
-      displayName:
-        firebaseUser.displayName ||
-        existingProfile?.displayName ||
-        firebaseUser.email?.split('@')[0] ||
-        'Membre AgoraLink',
-      photoURL:
-        firebaseUser.photoURL ||
-        existingProfile?.photoURL ||
-        `https://api.dicebear.com/7.x/avataaars/svg?seed=${firebaseUser.uid}`,
-      coverURL:
-        existingProfile?.coverURL ||
-        'https://images.unsplash.com/photo-1707343843437-caacff5cfa74?auto=format&fit=crop&w=1200&q=80',
-      bio:
-        existingProfile?.bio ||
-        (isTargetAdmin
-          ? 'Administrateur Principal AgoraLink 🛡️ | Passionné d’innovation et de communauté.'
-          : 'Membre actif de la communauté AgoraLink ! Bienvenue sur mon profil.'),
-      role: isTargetAdmin ? 'admin' : existingProfile?.role || assignedRole,
-      mfaEnabled: existingProfile?.mfaEnabled || false,
-      phoneNumber: existingProfile?.phoneNumber || '',
-      followersCount: existingProfile?.followersCount ?? 48,
-      followingCount: existingProfile?.followingCount ?? 32,
-      postsCount: existingProfile?.postsCount ?? 1,
-      reelsCount: existingProfile?.reelsCount ?? 0,
-      status: existingProfile?.status || 'active',
-      createdAt: existingProfile?.createdAt || new Date().toISOString(),
-      updatedAt: new Date().toISOString(),
-    };
-
-    await syncUserProfile(profileData);
-    setUserProfile(profileData);
-
-    // Seed initial posts & reels if database is newly provisioned
-    seedInitialCommunityDataIfEmpty(profileData);
-
-    return profileData;
+    inFlightSyncRef.current = { uid: firebaseUser.uid, promise: syncPromise };
+    return syncPromise;
   };
 
   useEffect(() => {
+    realtimeClient.start();
+
     const unsubscribe = onAuthStateChanged(auth, async (currentUser) => {
       setUser(currentUser);
       if (currentUser) {
         try {
-          await resolveAndSyncProfile(currentUser);
+          await syncFirebaseUserToPostgres(currentUser);
         } catch (err) {
-          console.error('Error resolving user profile:', err);
+          console.error('Error syncing Google user to PostgreSQL:', err);
         }
-      } else {
-        setUserProfile(null);
       }
       setLoading(false);
     });
 
-    return () => unsubscribe();
+    const unsubPresence = realtimeClient.subscribe('user:updated', (ev: any) => {
+      if (ev?.user) {
+        setUserProfile((prev) => (prev && prev.uid === ev.user.uid ? ev.user : prev));
+      }
+    });
+
+    return () => {
+      unsubscribe();
+      unsubPresence();
+    };
   }, []);
 
   const loginWithEmail = async (email: string, pass: string) => {
     setAuthError(null);
     try {
-      const cred = await signInWithEmailAndPassword(auth, email.trim(), pass);
-      await resolveAndSyncProfile(cred.user);
+      const res = await apiFetch<{ token: string; profile: UserProfile }>('/api/auth/login', {
+        method: 'POST',
+        body: JSON.stringify({ email: email.trim(), password: pass }),
+      });
+      setAuthToken(res.token);
+      setUserProfile(res.profile);
     } catch (err: any) {
-      console.error('Login error:', err);
-      let msg = 'Identifiants invalides ou compte introuvable.';
-      if (err.code === 'auth/invalid-credential' || err.code === 'auth/wrong-password') {
-        msg = 'Adresse e-mail ou mot de passe incorrect.';
-      } else if (err.code === 'auth/user-not-found') {
-        msg = 'Aucun compte trouvé avec cet e-mail.';
-      } else if (err.code === 'auth/too-many-requests') {
-        msg = 'Trop de tentatives échouées. Veuillez réessayer plus tard.';
-      }
+      const msg = err?.message || 'Identifiants invalides ou compte introuvable.';
       setAuthError(msg);
       throw new Error(msg);
     }
@@ -140,21 +118,18 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   const registerWithEmail = async (email: string, pass: string, name: string) => {
     setAuthError(null);
     try {
-      const cred = await createUserWithEmailAndPassword(auth, email.trim(), pass);
-      if (name.trim()) {
-        await updateFirebaseProfile(cred.user, { displayName: name.trim() });
-      }
-      await resolveAndSyncProfile(cred.user);
+      const res = await apiFetch<{ token: string; profile: UserProfile }>('/api/auth/register', {
+        method: 'POST',
+        body: JSON.stringify({
+          email: email.trim(),
+          password: pass,
+          displayName: name.trim(),
+        }),
+      });
+      setAuthToken(res.token);
+      setUserProfile(res.profile);
     } catch (err: any) {
-      console.error('Register error:', err);
-      let msg = 'Échec de la création du compte.';
-      if (err.code === 'auth/email-already-in-use') {
-        msg = 'Cette adresse e-mail est déjà associée à un compte.';
-      } else if (err.code === 'auth/weak-password') {
-        msg = 'Le mot de passe doit comporter au moins 6 caractères.';
-      } else if (err.code === 'auth/invalid-email') {
-        msg = 'Format d’adresse e-mail invalide.';
-      }
+      const msg = err?.message || 'Échec de la création du compte.';
       setAuthError(msg);
       throw new Error(msg);
     }
@@ -164,10 +139,10 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     setAuthError(null);
     try {
       const cred = await signInWithPopup(auth, googleProvider);
-      await resolveAndSyncProfile(cred.user);
+      setUser(cred.user);
+      await syncFirebaseUserToPostgres(cred.user);
     } catch (err: any) {
-      console.error('Google Sign-in error:', err);
-      if (err.code !== 'auth/popup-closed-by-user') {
+      if (err?.code !== 'auth/popup-closed-by-user') {
         setAuthError('Connexion Google impossible. Vérifiez vos identifiants.');
       }
       throw err;
@@ -176,7 +151,11 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
 
   const logout = async () => {
     try {
-      await signOut(auth);
+      await apiFetch('/api/auth/logout', { method: 'POST' }).catch(() => {});
+      if (auth.currentUser) {
+        await signOut(auth);
+      }
+      setAuthToken(null);
       setUser(null);
       setUserProfile(null);
     } catch (err) {
@@ -189,14 +168,13 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     try {
       await sendEmailVerification(auth.currentUser);
       return true;
-    } catch (err) {
-      console.error('Verification email error:', err);
+    } catch {
       return false;
     }
   };
 
   const enableSmsMfa = async (phone: string): Promise<void> => {
-    if (!user || !userProfile) return;
+    if (!userProfile) return;
     await updateUserProfile(userProfile.uid, {
       mfaEnabled: true,
       phoneNumber: phone,
@@ -210,66 +188,30 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     setUserProfile((prev) => (prev ? { ...prev, ...updates } : null));
   };
 
-  // Demo Admin switcher for instant evaluation as globalopportunity287@gmail.com
   const loginAsDemoAdmin = async () => {
-    setLoading(true);
-    const mockAdmin: UserProfile = {
-      uid: 'admin_globalopportunity287',
-      email: ADMIN_EMAIL,
-      displayName: 'Administrateur Principal',
-      photoURL: '/assets/aistudio/file_000000002f408208949abb63083d2ace_b4ebc3e9_b4ebc3e9.webp',
-      coverURL: 'https://images.unsplash.com/photo-1618005182384-a83a8bd57fbe?auto=format&fit=crop&w=1200&q=80',
-      bio: 'Compte Administrateur Vérifié AgoraLink (globalopportunity287@gmail.com). Gestion globale, sécurité & communauté.',
-      role: 'admin',
-      mfaEnabled: true,
-      phoneNumber: '+33 6 12 34 56 78',
-      followersCount: 1420,
-      followingCount: 89,
-      postsCount: 18,
-      reelsCount: 6,
-      status: 'active',
-      createdAt: new Date().toISOString(),
-      updatedAt: new Date().toISOString(),
-    };
-    await syncUserProfile(mockAdmin);
-    setUserProfile(mockAdmin);
-    seedInitialCommunityDataIfEmpty(mockAdmin);
-    setLoading(false);
+    await loginAsTestProfile('admin_globalopportunity287');
   };
 
   const loginAsDemoMember = async () => {
-    setLoading(true);
-    const mockMember: UserProfile = {
-      uid: 'member_demo_lucas',
-      email: 'lucas.dupont@agoralink.fr',
-      displayName: 'Lucas Dupont',
-      photoURL: 'https://images.unsplash.com/photo-1534528741775-53994a69daeb?auto=format&fit=crop&w=256&q=80',
-      coverURL: 'https://images.unsplash.com/photo-1579783900882-c0d3dad7b119?auto=format&fit=crop&w=1200&q=80',
-      bio: 'Photographe & créateur de contenu. Passionné de voyages, de vidéo et de nouvelles technologies 🚀',
-      role: 'member',
-      mfaEnabled: false,
-      followersCount: 184,
-      followingCount: 95,
-      postsCount: 4,
-      reelsCount: 2,
-      status: 'active',
-      createdAt: new Date().toISOString(),
-      updatedAt: new Date().toISOString(),
-    };
-    await syncUserProfile(mockMember);
-    setUserProfile(mockMember);
-    seedInitialCommunityDataIfEmpty(mockMember);
-    setLoading(false);
+    await loginAsTestProfile('member_demo_lucas');
   };
 
   const loginAsTestProfile = async (profileUid: string) => {
+    setAuthError(null);
     setLoading(true);
-    const target = TEST_PROFILES.find((p) => p.uid === profileUid);
-    if (target) {
-      await syncUserProfile(target);
-      setUserProfile(target);
+    try {
+      const res = await apiFetch<{ token: string; profile: UserProfile }>('/api/auth/demo-login', {
+        method: 'POST',
+        body: JSON.stringify({ uid: profileUid }),
+      });
+      setAuthToken(res.token);
+      setUserProfile(res.profile);
+    } catch (err: any) {
+      setAuthError(err?.message || 'Impossible de charger le profil de test.');
+      throw err;
+    } finally {
+      setLoading(false);
     }
-    setLoading(false);
   };
 
   const isAdmin =

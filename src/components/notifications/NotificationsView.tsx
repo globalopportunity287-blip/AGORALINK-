@@ -38,9 +38,17 @@ export function NotificationsView({ onNavigateTab }: NotificationsViewProps) {
   const getIconForType = (type: string) => {
     switch (type) {
       case 'like':
+      case 'reaction':
         return <Heart className="w-4 h-4 fill-rose-500 text-rose-500" />;
       case 'comment':
+      case 'reply':
         return <MessageCircle className="w-4 h-4 text-blue-500" />;
+      case 'message':
+      case 'conversation':
+        return <MessageCircle className="w-4 h-4 text-emerald-500" />;
+      case 'friend_request':
+      case 'friend_accept':
+        return <Sparkles className="w-4 h-4 text-blue-600" />;
       case 'broadcast':
       case 'admin':
         return <Megaphone className="w-4 h-4 text-amber-500" />;
@@ -147,7 +155,13 @@ export function NotificationsView({ onNavigateTab }: NotificationsViewProps) {
               key={n.id}
               onClick={() => {
                 if (!n.read) markAsRead(n.id);
-                if (n.type === 'like' || n.type === 'comment') {
+                if (n.targetLink) {
+                  onNavigateTab(n.targetLink);
+                } else if (n.type === 'message' || n.type === 'conversation') {
+                  onNavigateTab('Messages');
+                } else if (n.type === 'friend_request' || n.type === 'friend_accept') {
+                  onNavigateTab('Amis');
+                } else if (n.type === 'like' || n.type === 'reaction' || n.type === 'comment' || n.type === 'reply') {
                   onNavigateTab('Accueil');
                 }
               }}

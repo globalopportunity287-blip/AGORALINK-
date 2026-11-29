@@ -28,6 +28,7 @@ export interface UserProfile {
   postsCount: number;
   reelsCount: number;
   isOnline?: boolean;
+  lastSeenAt?: string;
   status: UserStatus;
   following?: string[];
   blockedUsers?: string[];
@@ -76,7 +77,7 @@ export interface Post {
 export interface Comment {
   id: string;
   targetId: string;
-  parentCommentId?: string; // If it's a reply to another comment
+  parentCommentId?: string;
   authorId: string;
   authorName: string;
   authorPhoto: string;
@@ -105,7 +106,7 @@ export interface Story {
   gradient?: string;
   viewsCount?: number;
   viewers?: StoryViewer[];
-  reactions?: Record<string, string>; // uid -> emoji
+  reactions?: Record<string, string>;
   createdAt: string;
   expiresAt: string;
 }
@@ -170,11 +171,23 @@ export interface Conversation {
     displayName: string;
     photoURL: string;
     email: string;
+    isOnline?: boolean;
+    lastSeenAt?: string;
   }>;
   lastMessage?: string;
   lastMessageTime?: string;
+  unreadCount?: number;
+  isArchived?: boolean;
+  isBlocked?: boolean;
   unreadBy?: string[];
   updatedAt: string;
+}
+
+export interface MessageAttachment {
+  id: string;
+  url: string;
+  mediaType: 'image' | 'video';
+  fileName?: string;
 }
 
 export interface ChatMessage {
@@ -184,16 +197,36 @@ export interface ChatMessage {
   senderName: string;
   senderPhoto?: string;
   text: string;
+  isDeleted?: boolean;
+  replyToMessageId?: string;
+  replyPreview?: {
+    id: string;
+    senderName: string;
+    text: string;
+  };
   mediaUrl?: string;
   mediaType?: 'image' | 'video';
+  attachments?: MessageAttachment[];
+  receiptStatus?: 'sent' | 'delivered' | 'read';
   isRead?: boolean;
   createdAt: string;
 }
 
 export interface AppNotification {
   id: string;
-  targetUserId: string; // 'all' or specific uid
-  type: 'like' | 'reaction' | 'comment' | 'friend_request' | 'friend_accept' | 'follow' | 'broadcast' | 'admin';
+  targetUserId: string;
+  type:
+    | 'like'
+    | 'reaction'
+    | 'comment'
+    | 'reply'
+    | 'friend_request'
+    | 'friend_accept'
+    | 'follow'
+    | 'message'
+    | 'conversation'
+    | 'broadcast'
+    | 'admin';
   title: string;
   message: string;
   senderId?: string;

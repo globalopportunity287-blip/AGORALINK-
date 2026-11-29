@@ -1,20 +1,6 @@
-import {
-  collection,
-  doc,
-  getDoc,
-  getDocs,
-  setDoc,
-  updateDoc,
-  deleteDoc,
-  query,
-  where,
-  orderBy,
-  limit,
-  onSnapshot,
-  increment,
-  type Unsubscribe,
-} from 'firebase/firestore';
-import { db, handleFirestoreError, OperationType } from './firebase';
+import { upload, uploadPresigned } from '@vercel/blob/client';
+import { apiFetch, getAuthToken } from '../services/authTokenStore';
+import { realtimeClient } from '../services/realtimeClient';
 import type {
   UserProfile,
   Post,
@@ -23,7 +9,6 @@ import type {
   Conversation,
   ChatMessage,
   AppNotification,
-  FavoriteItem,
   UserRole,
   UserStatus,
   Story,
@@ -31,145 +16,34 @@ import type {
   Annonce,
   FriendRequest,
   ReactionType,
-  ReactionDetail,
-  SharedPostMeta,
 } from './types';
-import { checkAndSeedRealisticProfiles, injectRealisticProfilesAndData } from './seedRealisticCommunity';
 
-// ================= USER OPERATIONS =================
+export type Unsubscribe = () => void;
 
-export async function getUserProfile(uid: string): Promise<UserProfile | null> {
-  const path = `utilisateurs/${uid}`;
+interface BlobStatusResponse {
+  configured: boolean;
+  mode: 'oidc' | 'token' | 'local';
+  directUpload: boolean;
+}
+
+let cachedBlobStatus: { value: BlobStatusResponse; fetchedAt: number } | null = null;
+
+async function fetchBlobStatus(): Promise<BlobStatusResponse> {
+  const now = Date.now();
+  if (cachedBlobStatus && now - cachedBlobStatus.fetchedAt < 30_000) {
+    return cachedBlobStatus.value;
+  }
   try {
-    const snap = await getDoc(doc(db, 'utilisateurs', uid));
-    if (snap.exists()) {
-      return snap.data() as UserProfile;
-    }
-    return null;
-  } catch (error) {
-    handleFirestoreError(error, OperationType.GET, path);
+    const status = await apiFetch<BlobStatusResponse>('/api/blob/status');
+    cachedBlobStatus = { value: status, fetchedAt: now };
+    return status;
+  } catch {
+    return { configured: false, mode: 'local', directUpload: false };
   }
 }
 
-export async function syncUserProfile(profile: UserProfile): Promise<void> {
-  const path = `utilisateurs/${profile.uid}`;
-  try {
-    await setDoc(doc(db, 'utilisateurs', profile.uid), profile, { merge: true });
-  } catch (error) {
-    handleFirestoreError(error, OperationType.WRITE, path);
-  }
-}
+// ================= MEDIA UTILITIES & UPLOAD =================
 
-export async function updateUserProfile(uid: string, updates: Partial<UserProfile>): Promise<void> {
-  const path = `utilisateurs/${uid}`;
-  try {
-    await updateDoc(doc(db, 'utilisateurs', uid), {
-      ...updates,
-      updatedAt: new Date().toISOString(),
-    });
-  } catch (error) {
-    handleFirestoreError(error, OperationType.UPDATE, path);
-  }
-}
-
-export function subscribeToUsers(callback: (users: UserProfile[]) => void): Unsubscribe {
-  const path = 'utilisateurs';
-  try {
-    const q = query(collection(db, 'utilisateurs'), limit(100));
-    return onSnapshot(
-      q,
-      (snapshot) => {
-        const users: UserProfile[] = [];
-        snapshot.forEach((d) => users.push(d.data() as UserProfile));
-        callback(users);
-      },
-      (error) => {
-        handleFirestoreError(error, OperationType.LIST, path);
-      }
-    );
-  } catch (error) {
-    handleFirestoreError(error, OperationType.LIST, path);
-  }
-}
-
-export async function adminUpdateUserRole(uid: string, role: UserRole): Promise<void> {
-  const path = `utilisateurs/${uid}`;
-  try {
-    await updateDoc(doc(db, 'utilisateurs', uid), {
-      role,
-      updatedAt: new Date().toISOString(),
-    });
-  } catch (error) {
-    handleFirestoreError(error, OperationType.UPDATE, path);
-  }
-}
-
-export async function adminUpdateUserStatus(uid: string, status: UserStatus): Promise<void> {
-  const path = `utilisateurs/${uid}`;
-  try {
-    await updateDoc(doc(db, 'utilisateurs', uid), {
-      status,
-      updatedAt: new Date().toISOString(),
-    });
-  } catch (error) {
-    handleFirestoreError(error, OperationType.UPDATE, path);
-  }
-}
-
-// ================= PUBLICATION OPERATIONS =================
-
-export function subscribeToPublications(callback: (posts: Post[]) => void): Unsubscribe {
-  const path = 'publications';
-  try {
-    const q = query(collection(db, 'publications'), orderBy('createdAt', 'desc'), limit(50));
-    return onSnapshot(
-      q,
-      (snapshot) => {
-        const posts: Post[] = [];
-        snapshot.forEach((d) => posts.push({ id: d.id, ...d.data() } as Post));
-        callback(posts);
-      },
-      (error) => {
-        handleFirestoreError(error, OperationType.LIST, path);
-      }
-    );
-  } catch (error) {
-    handleFirestoreError(error, OperationType.LIST, path);
-  }
-}
-
-export async function createPublication(post: Omit<Post, 'id' | 'likesCount' | 'commentsCount' | 'sharesCount' | 'isFlagged' | 'createdAt'>): Promise<string> {
-  const newPostId = `post_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`;
-  const path = `publications/${newPostId}`;
-  try {
-    const fullPost: Post = {
-      ...post,
-      id: newPostId,
-      likesCount: 0,
-      commentsCount: 0,
-      sharesCount: 0,
-      isFlagged: false,
-      createdAt: new Date().toISOString(),
-      updatedAt: new Date().toISOString(),
-    };
-    await setDoc(doc(db, 'publications', newPostId), fullPost);
-
-    // Increment user's posts count
-    try {
-      await updateDoc(doc(db, 'utilisateurs', post.authorId), {
-        postsCount: increment(1),
-      });
-    } catch {
-      // non-blocking
-    }
-
-    return newPostId;
-  } catch (error) {
-    handleFirestoreError(error, OperationType.CREATE, path);
-  }
-}
-
-// Browser-side canvas image compression utility
 export function compressImageFile(file: File, maxWidth = 1080, quality = 0.82): Promise<string> {
   return new Promise((resolve, reject) => {
     if (!file.type.startsWith('image/')) {
@@ -214,6 +88,51 @@ export function compressImageFile(file: File, maxWidth = 1080, quality = 0.82): 
   });
 }
 
+function compressImageToFile(file: File, maxWidth = 1080, quality = 0.82): Promise<File> {
+  if (!file.type.startsWith('image/') || file.type === 'image/gif') {
+    return Promise.resolve(file);
+  }
+  return new Promise((resolve) => {
+    const reader = new FileReader();
+    reader.onload = (event) => {
+      const img = new Image();
+      img.onload = () => {
+        let width = img.width;
+        let height = img.height;
+        if (width > maxWidth) {
+          height = Math.round((height * maxWidth) / width);
+          width = maxWidth;
+        }
+        const canvas = document.createElement('canvas');
+        canvas.width = width;
+        canvas.height = height;
+        const ctx = canvas.getContext('2d');
+        if (!ctx) {
+          resolve(file);
+          return;
+        }
+        ctx.drawImage(img, 0, 0, width, height);
+        canvas.toBlob(
+          (blob) => {
+            if (!blob) {
+              resolve(file);
+              return;
+            }
+            const baseName = file.name.replace(/\.[^.]+$/, '') || 'image';
+            resolve(new File([blob], `${baseName}.jpg`, { type: 'image/jpeg' }));
+          },
+          'image/jpeg',
+          quality
+        );
+      };
+      img.onerror = () => resolve(file);
+      img.src = event.target?.result as string;
+    };
+    reader.onerror = () => resolve(file);
+    reader.readAsDataURL(file);
+  });
+}
+
 export function readMediaFileAsDataUrl(file: File): Promise<string> {
   return new Promise((resolve, reject) => {
     const reader = new FileReader();
@@ -223,878 +142,381 @@ export function readMediaFileAsDataUrl(file: File): Promise<string> {
   });
 }
 
-export async function deletePublication(postId: string, authorId?: string): Promise<void> {
-  const path = `publications/${postId}`;
-  try {
-    await deleteDoc(doc(db, 'publications', postId));
-    if (authorId) {
-      try {
-        await updateDoc(doc(db, 'utilisateurs', authorId), {
-          postsCount: increment(-1),
-        });
-      } catch {
-        // non-blocking
+function getExtensionForFile(file: File): string {
+  const mimeMap: Record<string, string> = {
+    'image/jpeg': 'jpg',
+    'image/jpg': 'jpg',
+    'image/png': 'png',
+    'image/webp': 'webp',
+    'image/gif': 'gif',
+    'video/mp4': 'mp4',
+    'video/webm': 'webm',
+    'video/quicktime': 'mov',
+  };
+  if (file.type && mimeMap[file.type.toLowerCase()]) {
+    return mimeMap[file.type.toLowerCase()];
+  }
+  const extMatch = /\.([a-zA-Z0-9]{2,5})$/.exec(file.name);
+  return extMatch ? extMatch[1].toLowerCase() : 'bin';
+}
+
+function generateBlobPathname(file: File): string {
+  const ext = getExtensionForFile(file);
+  const id =
+    typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+      ? crypto.randomUUID()
+      : `${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
+  return `agoralink/${id}.${ext}`;
+}
+
+export async function uploadDataUrl(
+  dataUrl: string,
+  fileName?: string
+): Promise<{ url: string; mediaType: 'image' | 'video'; fileName: string }> {
+  return apiFetch('/api/media/upload', {
+    method: 'POST',
+    body: JSON.stringify({ dataUrl, fileName }),
+  });
+}
+
+export async function uploadMediaFile(
+  file: File
+): Promise<{ url: string; mediaType: 'image' | 'video'; fileName: string }> {
+  const isImage = file.type.startsWith('image/');
+  const isVideo = file.type.startsWith('video/');
+  if (!isImage && !isVideo) {
+    throw new Error('Format non supporté. Choisissez une image (JPG, PNG, WebP, GIF) ou une vidéo (MP4, WebM, MOV).');
+  }
+
+  const maxBytes = 50 * 1024 * 1024;
+  if (file.size > maxBytes) {
+    throw new Error('Fichier trop volumineux (maximum 50 Mo).');
+  }
+
+  const preparedFile = isImage ? await compressImageToFile(file, 1080, 0.82) : file;
+  const token = getAuthToken();
+  const status = await fetchBlobStatus();
+
+  // Direct client-to-Vercel-Blob upload using OIDC presigned URL or client token when enabled
+  if (status.directUpload && token) {
+    const pathname = generateBlobPathname(preparedFile);
+    const multipart = preparedFile.size > 4.5 * 1024 * 1024;
+    const commonOpts = {
+      access: 'public' as const,
+      handleUploadUrl: '/api/blob/upload',
+      headers: {
+        Authorization: `Bearer ${token}`,
+      },
+      contentType: preparedFile.type || (isVideo ? 'video/mp4' : 'image/jpeg'),
+      multipart,
+    };
+
+    try {
+      const result =
+        status.mode === 'oidc'
+          ? await uploadPresigned(pathname, preparedFile, commonOpts)
+          : await upload(pathname, preparedFile, commonOpts);
+      return {
+        url: result.url,
+        mediaType: isVideo ? 'video' : 'image',
+        fileName: preparedFile.name || file.name,
+      };
+    } catch (err: any) {
+      // Fall back to server upload only if file fits within server limit and direct upload is unavailable
+      if (preparedFile.size > 14 * 1024 * 1024) {
+        throw new Error(err?.message || 'Erreur lors du téléversement direct vers Vercel Blob.');
       }
     }
-  } catch (error) {
-    handleFirestoreError(error, OperationType.DELETE, path);
   }
+
+  if (preparedFile.size > 15 * 1024 * 1024) {
+    throw new Error('La taille du fichier dépasse 15 Mo sans téléversement direct Vercel Blob.');
+  }
+
+  const dataUrl = isImage
+    ? await compressImageFile(preparedFile, 1080, 0.82)
+    : await readMediaFileAsDataUrl(preparedFile);
+  return uploadDataUrl(dataUrl, preparedFile.name || file.name);
+}
+
+// ================= USER OPERATIONS =================
+
+export async function getUserProfile(uid: string): Promise<UserProfile | null> {
+  try {
+    const res = await apiFetch<{ user: UserProfile }>(`/api/users/${encodeURIComponent(uid)}`);
+    return res.user;
+  } catch {
+    return null;
+  }
+}
+
+export async function syncUserProfile(_profile: UserProfile): Promise<void> {
+  // Handled server-side via /api/auth/*
+}
+
+export async function updateUserProfile(_uid: string, updates: Partial<UserProfile>): Promise<void> {
+  const cleanUpdates = { ...updates };
+  if (cleanUpdates.photoURL && cleanUpdates.photoURL.startsWith('data:')) {
+    const uploaded = await uploadDataUrl(cleanUpdates.photoURL, 'avatar.jpg');
+    cleanUpdates.photoURL = uploaded.url;
+  }
+  if (cleanUpdates.coverURL && cleanUpdates.coverURL.startsWith('data:')) {
+    const uploaded = await uploadDataUrl(cleanUpdates.coverURL, 'cover.jpg');
+    cleanUpdates.coverURL = uploaded.url;
+  }
+  await apiFetch('/api/users/me', {
+    method: 'PATCH',
+    body: JSON.stringify(cleanUpdates),
+  });
+}
+
+export function subscribeToUsers(callback: (users: UserProfile[]) => void): Unsubscribe {
+  let active = true;
+  let cached: UserProfile[] = [];
+
+  const load = async () => {
+    try {
+      const res = await apiFetch<{ users: UserProfile[] }>('/api/users');
+      if (active) {
+        cached = res.users || [];
+        callback(cached);
+      }
+    } catch {
+      // ignore transient
+    }
+  };
+
+  load();
+
+  const u1 = realtimeClient.subscribe('user:updated', () => load());
+  const u2 = realtimeClient.subscribe('presence:update', (ev: any) => {
+    if (!active) return;
+    cached = cached.map((u) =>
+      u.uid === ev.userId ? { ...u, isOnline: ev.isOnline, lastSeenAt: ev.lastSeenAt } : u
+    );
+    callback(cached);
+  });
+  const u3 = realtimeClient.subscribe('sync:tick', () => load());
+
+  return () => {
+    active = false;
+    u1();
+    u2();
+    u3();
+  };
+}
+
+export async function adminUpdateUserRole(uid: string, role: UserRole): Promise<void> {
+  await apiFetch(`/api/admin/users/${encodeURIComponent(uid)}/role`, {
+    method: 'PATCH',
+    body: JSON.stringify({ role }),
+  });
+}
+
+export async function adminUpdateUserStatus(uid: string, status: UserStatus): Promise<void> {
+  await apiFetch(`/api/admin/users/${encodeURIComponent(uid)}/status`, {
+    method: 'PATCH',
+    body: JSON.stringify({ status }),
+  });
+}
+
+// ================= BLOCKING =================
+
+export async function getBlockedUsers(): Promise<{ blockedByMe: string[]; blockedMe: string[] }> {
+  if (!getAuthToken()) return { blockedByMe: [], blockedMe: [] };
+  return apiFetch('/api/blocks');
+}
+
+export async function blockUser(targetUid: string): Promise<void> {
+  await apiFetch(`/api/blocks/${encodeURIComponent(targetUid)}`, { method: 'POST' });
+}
+
+export async function unblockUser(targetUid: string): Promise<void> {
+  await apiFetch(`/api/blocks/${encodeURIComponent(targetUid)}`, { method: 'DELETE' });
+}
+
+// ================= PUBLICATION OPERATIONS =================
+
+export function subscribeToPublications(callback: (posts: Post[]) => void): Unsubscribe {
+  let active = true;
+  let cached: Post[] = [];
+
+  const load = async () => {
+    try {
+      const res = await apiFetch<{ posts: Post[] }>('/api/posts');
+      if (active) {
+        cached = res.posts || [];
+        callback(cached);
+      }
+    } catch {
+      // ignore transient
+    }
+  };
+
+  load();
+
+  const u1 = realtimeClient.subscribe('post:created', (ev: any) => {
+    if (!active || !ev.post) return;
+    if (!cached.some((p) => p.id === ev.post.id)) {
+      cached = [ev.post, ...cached];
+      callback(cached);
+    }
+  });
+  const u2 = realtimeClient.subscribe('post:updated', (ev: any) => {
+    if (!active || !ev.post) return;
+    const exists = cached.some((p) => p.id === ev.post.id);
+    cached = exists ? cached.map((p) => (p.id === ev.post.id ? ev.post : p)) : [ev.post, ...cached];
+    callback(cached);
+  });
+  const u3 = realtimeClient.subscribe('post:deleted', (ev: any) => {
+    if (!active || !ev.postId) return;
+    cached = cached.filter((p) => p.id !== ev.postId);
+    callback(cached);
+  });
+  const u4 = realtimeClient.subscribe('block:updated', () => load());
+  const u5 = realtimeClient.subscribe('friends:updated', () => load());
+  const u6 = realtimeClient.subscribe('sync:tick', () => load());
+
+  return () => {
+    active = false;
+    u1();
+    u2();
+    u3();
+    u4();
+    u5();
+    u6();
+  };
+}
+
+export async function createPublication(
+  post: Omit<Post, 'id' | 'likesCount' | 'commentsCount' | 'sharesCount' | 'isFlagged' | 'createdAt'>
+): Promise<string> {
+  let finalMediaUrl = post.mediaUrl;
+  let finalMediaType = post.mediaType;
+
+  if (finalMediaUrl && finalMediaUrl.startsWith('data:')) {
+    const uploaded = await apiFetch<{ url: string; mediaType: 'image' | 'video' }>('/api/media/upload', {
+      method: 'POST',
+      body: JSON.stringify({ dataUrl: finalMediaUrl }),
+    });
+    finalMediaUrl = uploaded.url;
+    finalMediaType = uploaded.mediaType;
+  }
+
+  const res = await apiFetch<{ post: Post }>('/api/posts', {
+    method: 'POST',
+    body: JSON.stringify({
+      content: post.content,
+      mediaUrl: finalMediaUrl,
+      mediaType: finalMediaType,
+      bgGradient: post.bgGradient,
+      privacy: post.privacy || 'public',
+      isAnnouncement: post.isAnnouncement,
+      announcementPriority: post.announcementPriority,
+      tags: post.tags,
+    }),
+  });
+  return res.post.id;
+}
+
+export async function deletePublication(postId: string, _authorId?: string): Promise<void> {
+  await apiFetch(`/api/posts/${encodeURIComponent(postId)}`, { method: 'DELETE' });
 }
 
 export async function editPublication(
   postId: string,
   updates: Partial<Pick<Post, 'content' | 'mediaUrl' | 'mediaType' | 'bgGradient' | 'privacy' | 'tags'>>
 ): Promise<void> {
-  const path = `publications/${postId}`;
-  try {
-    await updateDoc(doc(db, 'publications', postId), {
-      ...updates,
-      isEdited: true,
-      updatedAt: new Date().toISOString(),
-    });
-  } catch (error) {
-    handleFirestoreError(error, OperationType.UPDATE, path);
+  const cleanUpdates = { ...updates };
+  if (cleanUpdates.mediaUrl && cleanUpdates.mediaUrl.startsWith('data:')) {
+    const uploaded = await uploadDataUrl(cleanUpdates.mediaUrl);
+    cleanUpdates.mediaUrl = uploaded.url;
+    cleanUpdates.mediaType = uploaded.mediaType;
   }
-}
-
-export async function toggleLikePublication(postId: string, userId: string, isCurrentlyLiked: boolean): Promise<void> {
-  const likePath = `publications/${postId}/likes/${userId}`;
-  const postPath = `publications/${postId}`;
-  try {
-    const likeRef = doc(db, 'publications', postId, 'likes', userId);
-    const postRef = doc(db, 'publications', postId);
-
-    if (isCurrentlyLiked) {
-      await deleteDoc(likeRef);
-      await updateDoc(postRef, {
-        likesCount: increment(-1),
-      });
-    } else {
-      await setDoc(likeRef, {
-        userId,
-        createdAt: new Date().toISOString(),
-      });
-      await updateDoc(postRef, {
-        likesCount: increment(1),
-      });
-    }
-  } catch (error) {
-    handleFirestoreError(error, OperationType.WRITE, likePath);
-  }
-}
-
-export function subscribeToPostLikes(postId: string, userId: string, callback: (liked: boolean) => void): Unsubscribe {
-  const path = `publications/${postId}/likes/${userId}`;
-  try {
-    const likeRef = doc(db, 'publications', postId, 'likes', userId);
-    return onSnapshot(
-      likeRef,
-      (snap) => {
-        callback(snap.exists());
-      },
-      (error) => {
-        handleFirestoreError(error, OperationType.GET, path);
-      }
-    );
-  } catch (error) {
-    handleFirestoreError(error, OperationType.GET, path);
-  }
-}
-
-export async function flagPublication(postId: string, isFlagged: boolean): Promise<void> {
-  const path = `publications/${postId}`;
-  try {
-    await updateDoc(doc(db, 'publications', postId), {
-      isFlagged,
-    });
-  } catch (error) {
-    handleFirestoreError(error, OperationType.UPDATE, path);
-  }
-}
-
-export function subscribeToComments(postId: string, callback: (comments: Comment[]) => void): Unsubscribe {
-  const path = `publications/${postId}/commentaires`;
-  try {
-    const q = query(collection(db, 'publications', postId, 'commentaires'), orderBy('createdAt', 'asc'));
-    return onSnapshot(
-      q,
-      (snapshot) => {
-        const comments: Comment[] = [];
-        snapshot.forEach((d) => comments.push({ id: d.id, ...d.data() } as Comment));
-        callback(comments);
-      },
-      (error) => {
-        handleFirestoreError(error, OperationType.LIST, path);
-      }
-    );
-  } catch (error) {
-    handleFirestoreError(error, OperationType.LIST, path);
-  }
-}
-
-export async function addComment(postId: string, commentData: Omit<Comment, 'id' | 'createdAt'>): Promise<string> {
-  const commentId = `comment_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`;
-  const path = `publications/${postId}/commentaires/${commentId}`;
-  try {
-    const newComment: Comment = {
-      ...commentData,
-      id: commentId,
-      createdAt: new Date().toISOString(),
-    };
-    await setDoc(doc(db, 'publications', postId, 'commentaires', commentId), newComment);
-    await updateDoc(doc(db, 'publications', postId), {
-      commentsCount: increment(1),
-    });
-    return commentId;
-  } catch (error) {
-    handleFirestoreError(error, OperationType.CREATE, path);
-  }
-}
-
-// ================= REELS OPERATIONS =================
-
-export function subscribeToReels(callback: (reels: Reel[]) => void): Unsubscribe {
-  const path = 'reels';
-  try {
-    const q = query(collection(db, 'reels'), orderBy('createdAt', 'desc'), limit(30));
-    return onSnapshot(
-      q,
-      (snapshot) => {
-        const reels: Reel[] = [];
-        snapshot.forEach((d) => reels.push({ id: d.id, ...d.data() } as Reel));
-        callback(reels);
-      },
-      (error) => {
-        handleFirestoreError(error, OperationType.LIST, path);
-      }
-    );
-  } catch (error) {
-    handleFirestoreError(error, OperationType.LIST, path);
-  }
-}
-
-export async function createReel(reel: Omit<Reel, 'id' | 'likesCount' | 'commentsCount' | 'sharesCount' | 'isFlagged' | 'createdAt'>): Promise<string> {
-  const newReelId = `reel_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`;
-  const path = `reels/${newReelId}`;
-  try {
-    const fullReel: Reel = {
-      ...reel,
-      id: newReelId,
-      likesCount: 0,
-      commentsCount: 0,
-      sharesCount: 0,
-      isFlagged: false,
-      createdAt: new Date().toISOString(),
-    };
-    await setDoc(doc(db, 'reels', newReelId), fullReel);
-
-    try {
-      await updateDoc(doc(db, 'utilisateurs', reel.authorId), {
-        reelsCount: increment(1),
-      });
-    } catch {
-      // non-blocking
-    }
-
-    return newReelId;
-  } catch (error) {
-    handleFirestoreError(error, OperationType.CREATE, path);
-  }
-}
-
-export async function deleteReel(reelId: string, authorId?: string): Promise<void> {
-  const path = `reels/${reelId}`;
-  try {
-    await deleteDoc(doc(db, 'reels', reelId));
-    if (authorId) {
-      try {
-        await updateDoc(doc(db, 'utilisateurs', authorId), {
-          reelsCount: increment(-1),
-        });
-      } catch {
-        // non-blocking
-      }
-    }
-  } catch (error) {
-    handleFirestoreError(error, OperationType.DELETE, path);
-  }
-}
-
-export async function toggleLikeReel(reelId: string, userId: string, isCurrentlyLiked: boolean): Promise<void> {
-  const likePath = `reels/${reelId}/likes/${userId}`;
-  const reelPath = `reels/${reelId}`;
-  try {
-    const likeRef = doc(db, 'reels', reelId, 'likes', userId);
-    const reelRef = doc(db, 'reels', reelId);
-
-    if (isCurrentlyLiked) {
-      await deleteDoc(likeRef);
-      await updateDoc(reelRef, {
-        likesCount: increment(-1),
-      });
-    } else {
-      await setDoc(likeRef, {
-        userId,
-        createdAt: new Date().toISOString(),
-      });
-      await updateDoc(reelRef, {
-        likesCount: increment(1),
-      });
-    }
-  } catch (error) {
-    handleFirestoreError(error, OperationType.WRITE, likePath);
-  }
-}
-
-export function subscribeToReelLikes(reelId: string, userId: string, callback: (liked: boolean) => void): Unsubscribe {
-  const path = `reels/${reelId}/likes/${userId}`;
-  try {
-    const likeRef = doc(db, 'reels', reelId, 'likes', userId);
-    return onSnapshot(
-      likeRef,
-      (snap) => {
-        callback(snap.exists());
-      },
-      (error) => {
-        handleFirestoreError(error, OperationType.GET, path);
-      }
-    );
-  } catch (error) {
-    handleFirestoreError(error, OperationType.GET, path);
-  }
-}
-
-export function subscribeToReelComments(reelId: string, callback: (comments: Comment[]) => void): Unsubscribe {
-  const path = `reels/${reelId}/commentaires`;
-  try {
-    const q = query(collection(db, 'reels', reelId, 'commentaires'), orderBy('createdAt', 'asc'));
-    return onSnapshot(
-      q,
-      (snapshot) => {
-        const comments: Comment[] = [];
-        snapshot.forEach((d) => comments.push({ id: d.id, ...d.data() } as Comment));
-        callback(comments);
-      },
-      (error) => {
-        handleFirestoreError(error, OperationType.LIST, path);
-      }
-    );
-  } catch (error) {
-    handleFirestoreError(error, OperationType.LIST, path);
-  }
-}
-
-export async function addReelComment(reelId: string, commentData: Omit<Comment, 'id' | 'createdAt'>): Promise<string> {
-  const commentId = `comment_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`;
-  const path = `reels/${reelId}/commentaires/${commentId}`;
-  try {
-    const newComment: Comment = {
-      ...commentData,
-      id: commentId,
-      createdAt: new Date().toISOString(),
-    };
-    await setDoc(doc(db, 'reels', reelId, 'commentaires', commentId), newComment);
-    await updateDoc(doc(db, 'reels', reelId), {
-      commentsCount: increment(1),
-    });
-    return commentId;
-  } catch (error) {
-    handleFirestoreError(error, OperationType.CREATE, path);
-  }
-}
-
-// ================= FAVORITES =================
-
-export function subscribeToFavorites(userId: string, callback: (favorites: string[]) => void): Unsubscribe {
-  const path = 'favoris';
-  try {
-    const q = query(collection(db, 'favoris'), where('userId', '==', userId));
-    return onSnapshot(
-      q,
-      (snapshot) => {
-        const postIds: string[] = [];
-        snapshot.forEach((d) => postIds.push(d.data().postId));
-        callback(postIds);
-      },
-      (error) => {
-        handleFirestoreError(error, OperationType.LIST, path);
-      }
-    );
-  } catch (error) {
-    handleFirestoreError(error, OperationType.LIST, path);
-  }
-}
-
-export async function toggleFavorite(userId: string, postId: string, isFavorited: boolean): Promise<void> {
-  const favId = `${userId}_${postId}`;
-  const path = `favoris/${favId}`;
-  try {
-    if (isFavorited) {
-      await deleteDoc(doc(db, 'favoris', favId));
-    } else {
-      await setDoc(doc(db, 'favoris', favId), {
-        id: favId,
-        userId,
-        postId,
-        createdAt: new Date().toISOString(),
-      });
-    }
-  } catch (error) {
-    handleFirestoreError(error, OperationType.WRITE, path);
-  }
-}
-
-// ================= CONVERSATIONS & CHAT =================
-
-export function subscribeToConversations(userId: string, callback: (conversations: Conversation[]) => void): Unsubscribe {
-  const path = 'conversations';
-  try {
-    const q = query(
-      collection(db, 'conversations'),
-      where('participants', 'array-contains', userId),
-      orderBy('updatedAt', 'desc'),
-      limit(30)
-    );
-    return onSnapshot(
-      q,
-      (snapshot) => {
-        const convs: Conversation[] = [];
-        snapshot.forEach((d) => convs.push({ id: d.id, ...d.data() } as Conversation));
-        callback(convs);
-      },
-      (error) => {
-        handleFirestoreError(error, OperationType.LIST, path);
-      }
-    );
-  } catch (error) {
-    handleFirestoreError(error, OperationType.LIST, path);
-  }
-}
-
-export async function getOrCreateConversation(
-  currentUser: UserProfile,
-  targetUser: UserProfile
-): Promise<string> {
-  const convId = [currentUser.uid, targetUser.uid].sort().join('_');
-  const path = `conversations/${convId}`;
-  try {
-    const ref = doc(db, 'conversations', convId);
-    const snap = await getDoc(ref);
-
-    if (!snap.exists()) {
-      const newConv: Conversation = {
-        id: convId,
-        participants: [currentUser.uid, targetUser.uid],
-        participantDetails: {
-          [currentUser.uid]: {
-            displayName: currentUser.displayName,
-            photoURL: currentUser.photoURL,
-            email: currentUser.email,
-          },
-          [targetUser.uid]: {
-            displayName: targetUser.displayName,
-            photoURL: targetUser.photoURL,
-            email: targetUser.email,
-          },
-        },
-        lastMessage: 'Début de votre conversation',
-        lastMessageTime: new Date().toISOString(),
-        unreadBy: [],
-        updatedAt: new Date().toISOString(),
-      };
-      await setDoc(ref, newConv);
-    }
-    return convId;
-  } catch (error) {
-    handleFirestoreError(error, OperationType.WRITE, path);
-  }
-}
-
-export function subscribeToMessages(conversationId: string, callback: (messages: ChatMessage[]) => void): Unsubscribe {
-  const path = `conversations/${conversationId}/messages`;
-  try {
-    const q = query(
-      collection(db, 'conversations', conversationId, 'messages'),
-      orderBy('createdAt', 'asc'),
-      limit(100)
-    );
-    return onSnapshot(
-      q,
-      (snapshot) => {
-        const messages: ChatMessage[] = [];
-        snapshot.forEach((d) => messages.push({ id: d.id, ...d.data() } as ChatMessage));
-        callback(messages);
-      },
-      (error) => {
-        handleFirestoreError(error, OperationType.LIST, path);
-      }
-    );
-  } catch (error) {
-    handleFirestoreError(error, OperationType.LIST, path);
-  }
-}
-
-export async function sendMessage(
-  conversationId: string,
-  message: Omit<ChatMessage, 'id' | 'createdAt'>,
-  recipientId?: string
-): Promise<string> {
-  const msgId = `msg_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`;
-  const path = `conversations/${conversationId}/messages/${msgId}`;
-  try {
-    const newMsg: ChatMessage = {
-      ...message,
-      id: msgId,
-      createdAt: new Date().toISOString(),
-    };
-    await setDoc(doc(db, 'conversations', conversationId, 'messages', msgId), newMsg);
-
-    // Update conversation metadata
-    await updateDoc(doc(db, 'conversations', conversationId), {
-      lastMessage: message.text,
-      lastMessageTime: newMsg.createdAt,
-      updatedAt: newMsg.createdAt,
-      unreadBy: recipientId ? [recipientId] : [],
-    });
-
-    return msgId;
-  } catch (error) {
-    handleFirestoreError(error, OperationType.CREATE, path);
-  }
-}
-
-// ================= NOTIFICATIONS & BROADCASTS =================
-
-export function subscribeToNotifications(userId: string, callback: (notifs: AppNotification[]) => void): Unsubscribe {
-  const path = 'notifications';
-  try {
-    const q = query(collection(db, 'notifications'), orderBy('createdAt', 'desc'), limit(50));
-    return onSnapshot(
-      q,
-      (snapshot) => {
-        const notifs: AppNotification[] = [];
-        snapshot.forEach((d) => {
-          const item = { id: d.id, ...d.data() } as AppNotification;
-          if (item.targetUserId === userId || item.targetUserId === 'all') {
-            notifs.push(item);
-          }
-        });
-        callback(notifs);
-      },
-      (error) => {
-        handleFirestoreError(error, OperationType.LIST, path);
-      }
-    );
-  } catch (error) {
-    handleFirestoreError(error, OperationType.LIST, path);
-  }
-}
-
-export async function sendNotification(notification: Omit<AppNotification, 'id' | 'createdAt' | 'read'>): Promise<string> {
-  const notifId = `notif_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`;
-  const path = `notifications/${notifId}`;
-  try {
-    const fullNotif: AppNotification = {
-      ...notification,
-      id: notifId,
-      read: false,
-      createdAt: new Date().toISOString(),
-    };
-    await setDoc(doc(db, 'notifications', notifId), fullNotif);
-    return notifId;
-  } catch (error) {
-    handleFirestoreError(error, OperationType.CREATE, path);
-  }
-}
-
-export async function sendGlobalBroadcast(
-  adminName: string,
-  adminPhoto: string,
-  title: string,
-  message: string
-): Promise<string> {
-  return sendNotification({
-    targetUserId: 'all',
-    type: 'broadcast',
-    title,
-    message,
-    senderName: adminName,
-    senderPhoto: adminPhoto,
+  await apiFetch(`/api/posts/${encodeURIComponent(postId)}`, {
+    method: 'PATCH',
+    body: JSON.stringify(cleanUpdates),
   });
 }
 
-export async function markNotificationAsRead(notifId: string): Promise<void> {
-  const path = `notifications/${notifId}`;
-  try {
-    await updateDoc(doc(db, 'notifications', notifId), {
-      read: true,
-    });
-  } catch (error) {
-    handleFirestoreError(error, OperationType.UPDATE, path);
-  }
+export async function flagPublication(postId: string, isFlagged: boolean, reason?: string): Promise<void> {
+  await apiFetch(`/api/posts/${encodeURIComponent(postId)}/flag`, {
+    method: 'POST',
+    body: JSON.stringify({ isFlagged, reason }),
+  });
 }
-
-// ================= SEED DATA =================
-
-export async function seedInitialCommunityDataIfEmpty(currentUser: UserProfile): Promise<void> {
-  try {
-    const postsSnap = await getDocs(query(collection(db, 'publications'), limit(1)));
-    if (postsSnap.empty) {
-      console.log('Seeding initial community posts & reels...');
-
-      // Seed Welcome Post by AgoraLink Team / Global Admin
-      const initialPosts: Omit<Post, 'id'>[] = [
-        {
-          authorId: 'admin_agoralink',
-          authorName: 'AgoraLink Officiel',
-          authorPhoto: '/assets/aistudio/file_000000002f408208949abb63083d2ace_b4ebc3e9_b4ebc3e9.webp',
-          authorRole: 'admin',
-          content: 'Bienvenue sur AgoraLink ! 🚀 La nouvelle plateforme sociale connectée, fluide et sécurisée. Partagez vos pensées, découvrez les Reels en direct et échangez avec toute la communauté.',
-          mediaUrl: 'https://images.unsplash.com/photo-1522071820081-009f0129c71c?auto=format&fit=crop&w=1200&q=80',
-          mediaType: 'image',
-          likesCount: 24,
-          commentsCount: 3,
-          sharesCount: 7,
-          tags: ['Bienvenue', 'AgoraLink', 'Tech', 'Communauté'],
-          isFlagged: false,
-          createdAt: new Date(Date.now() - 3600000 * 2).toISOString(),
-        },
-        {
-          authorId: 'sophie_design',
-          authorName: 'Sophie Morel',
-          authorPhoto: 'https://images.unsplash.com/photo-1494790108377-be9c29b29330?auto=format&fit=crop&w=256&q=80',
-          authorRole: 'member',
-          content: 'Session de design mobile-first sous le soleil de la côte d’Azur ☀️ L’interface utilisateur d’AgoraLink avec ses accents bleu électrique et indigo est ultra réactive ! Vous préférez le mode sombre ou le thème clair ?',
-          mediaUrl: 'https://images.unsplash.com/photo-1507238691740-187a5b1d37b8?auto=format&fit=crop&w=1200&q=80',
-          mediaType: 'image',
-          likesCount: 18,
-          commentsCount: 2,
-          sharesCount: 4,
-          tags: ['Design', 'MobileFirst', 'Inspiration'],
-          isFlagged: false,
-          createdAt: new Date(Date.now() - 3600000 * 5).toISOString(),
-        },
-        {
-          authorId: 'alex_dev',
-          authorName: 'Alexandre Roy',
-          authorPhoto: 'https://images.unsplash.com/photo-1535713875002-d1d0cf377fde?auto=format&fit=crop&w=256&q=80',
-          authorRole: 'member',
-          content: 'Architecture cloud Firebase + React 19 déployée en quelques minutes. Les règles de sécurité granulaires et la messagerie temps réel sont au top niveau. Hâte de tester la diffusion live !',
-          mediaType: 'none',
-          likesCount: 12,
-          commentsCount: 1,
-          sharesCount: 2,
-          tags: ['WebDev', 'React', 'Firebase'],
-          isFlagged: false,
-          createdAt: new Date(Date.now() - 3600000 * 12).toISOString(),
-        },
-      ];
-
-      for (const p of initialPosts) {
-        const pid = `post_${Date.now()}_${Math.random().toString(36).substring(2, 6)}`;
-        await setDoc(doc(db, 'publications', pid), { ...p, id: pid });
-      }
-
-      // Seed Welcome Notification
-      await sendNotification({
-        targetUserId: 'all',
-        type: 'broadcast',
-        title: 'Bienvenue sur AgoraLink !',
-        message: 'Explorez le fil d’actualités, découvrez les Reels et configurez votre profil sécurisé avec MFA SMS.',
-        senderName: 'AgoraLink Équipe',
-        senderPhoto: '/assets/aistudio/file_000000002f408208949abb63083d2ace_b4ebc3e9_b4ebc3e9.webp',
-      });
-    }
-
-    // Seed Reels if empty
-    const reelsSnap = await getDocs(query(collection(db, 'reels'), limit(1)));
-    if (reelsSnap.empty) {
-      const initialReels: Omit<Reel, 'id'>[] = [
-        {
-          authorId: 'sophie_design',
-          authorName: 'Sophie Morel',
-          authorPhoto: 'https://images.unsplash.com/photo-1494790108377-be9c29b29330?auto=format&fit=crop&w=256&q=80',
-          authorRole: 'member',
-          videoUrl: 'https://commondatastorage.googleapis.com/gtv-videos-bucket/sample/ForBiggerBlazes.mp4',
-          title: 'Découverte des côtes sauvages en drone 🌊',
-          caption: 'Une vue aérienne imprenable sur les vagues de l’Atlantique. La nature dans toute sa splendeur !',
-          soundTitle: 'Ocean Breeze - Chill Beats',
-          likesCount: 142,
-          commentsCount: 19,
-          sharesCount: 34,
-          isFlagged: false,
-          createdAt: new Date(Date.now() - 3600000 * 3).toISOString(),
-        },
-        {
-          authorId: 'alex_dev',
-          authorName: 'Alexandre Roy',
-          authorPhoto: 'https://images.unsplash.com/photo-1535713875002-d1d0cf377fde?auto=format&fit=crop&w=256&q=80',
-          authorRole: 'member',
-          videoUrl: 'https://commondatastorage.googleapis.com/gtv-videos-bucket/sample/ForBiggerEscapes.mp4',
-          title: 'Roadtrip & exploration urbaine nocturne 🌃',
-          caption: 'Lumières de la ville et atmosphère futuriste. Quel est votre endroit préféré pour voyager ?',
-          soundTitle: 'Night Cityscape - Synthwave Odyssey',
-          likesCount: 98,
-          commentsCount: 8,
-          sharesCount: 15,
-          isFlagged: false,
-          createdAt: new Date(Date.now() - 3600000 * 8).toISOString(),
-        },
-        {
-          authorId: 'admin_agoralink',
-          authorName: 'AgoraLink Officiel',
-          authorPhoto: '/assets/aistudio/file_000000002f408208949abb63083d2ace_b4ebc3e9_b4ebc3e9.webp',
-          authorRole: 'admin',
-          videoUrl: 'https://commondatastorage.googleapis.com/gtv-videos-bucket/sample/WeAreGoingOnBullrun.mp4',
-          title: 'Aventure et adrénaline en plein désert 🏜️',
-          caption: 'La communauté AgoraLink partage ses moments les plus intenses en direct.',
-          soundTitle: 'Adrenaline Rush - Electronic Drive',
-          likesCount: 320,
-          commentsCount: 42,
-          sharesCount: 65,
-          isFlagged: false,
-          createdAt: new Date(Date.now() - 3600000 * 18).toISOString(),
-        },
-      ];
-
-      for (const r of initialReels) {
-        const rid = `reel_${Date.now()}_${Math.random().toString(36).substring(2, 6)}`;
-        await setDoc(doc(db, 'reels', rid), { ...r, id: rid });
-      }
-    }
-
-    // Check and seed the 6 realistic profiles
-    await checkAndSeedRealisticProfiles();
-  } catch (err) {
-    console.warn('Initial seeding note:', err);
-  }
-}
-
-// Manual trigger for Admin Panel to load/reload the 6 realistic profiles
-export async function reseedRealisticProfiles(): Promise<void> {
-  await injectRealisticProfilesAndData();
-}
-
-// ================= STORIES (24H) =================
-
-export function subscribeToStories(callback: (stories: Story[]) => void): Unsubscribe {
-  const path = 'stories';
-  try {
-    const q = query(collection(db, 'stories'), orderBy('createdAt', 'desc'), limit(30));
-    return onSnapshot(
-      q,
-      (snapshot) => {
-        const stories: Story[] = [];
-        snapshot.forEach((d) => {
-          const s = { id: d.id, ...d.data() } as Story;
-          // Filter out expired stories (older than 24h)
-          if (!s.expiresAt || new Date(s.expiresAt).getTime() > Date.now()) {
-            stories.push(s);
-          }
-        });
-        callback(stories);
-      },
-      (error) => {
-        handleFirestoreError(error, OperationType.LIST, path);
-      }
-    );
-  } catch (error) {
-    handleFirestoreError(error, OperationType.LIST, path);
-  }
-}
-
-export async function createStory(story: Omit<Story, 'id' | 'createdAt' | 'expiresAt'>): Promise<string> {
-  const storyId = `story_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`;
-  const path = `stories/${storyId}`;
-  try {
-    const fullStory: Story = {
-      ...story,
-      id: storyId,
-      createdAt: new Date().toISOString(),
-      expiresAt: new Date(Date.now() + 24 * 3600 * 1000).toISOString(),
-    };
-    await setDoc(doc(db, 'stories', storyId), fullStory);
-    return storyId;
-  } catch (error) {
-    handleFirestoreError(error, OperationType.CREATE, path);
-  }
-}
-
-export async function deleteStory(storyId: string): Promise<void> {
-  const path = `stories/${storyId}`;
-  try {
-    await deleteDoc(doc(db, 'stories', storyId));
-  } catch (error) {
-    handleFirestoreError(error, OperationType.DELETE, path);
-  }
-}
-
-export async function recordStoryView(storyId: string, viewer: StoryViewer): Promise<void> {
-  const path = `stories/${storyId}`;
-  try {
-    const storyRef = doc(db, 'stories', storyId);
-    const snap = await getDoc(storyRef);
-    if (!snap.exists()) return;
-    const story = snap.data() as Story;
-
-    if (story.authorId === viewer.uid) return;
-
-    const existingViewers = story.viewers || [];
-    if (existingViewers.some((v) => v.uid === viewer.uid)) return;
-
-    await updateDoc(storyRef, {
-      viewers: [...existingViewers, viewer],
-      viewsCount: increment(1),
-    });
-  } catch (error) {
-    handleFirestoreError(error, OperationType.UPDATE, path);
-  }
-}
-
-export async function reactToStory(storyId: string, userId: string, emoji: string): Promise<void> {
-  const path = `stories/${storyId}`;
-  try {
-    const storyRef = doc(db, 'stories', storyId);
-    await updateDoc(storyRef, {
-      [`reactions.${userId}`]: emoji,
-    });
-  } catch (error) {
-    handleFirestoreError(error, OperationType.UPDATE, path);
-  }
-}
-
-// ================= REACTIONS MULTIPLES (FACEBOOK STYLE) =================
 
 export async function togglePostReaction(
   postId: string,
-  userProfile: UserProfile,
+  _userProfile: UserProfile,
   reactionType: ReactionType
 ): Promise<void> {
-  const postPath = `publications/${postId}`;
-  const reactionPath = `publications/${postId}/reactions/${userProfile.uid}`;
-  try {
-    const postRef = doc(db, 'publications', postId);
-    const postSnap = await getDoc(postRef);
-
-    if (!postSnap.exists()) return;
-    const postData = postSnap.data() as Post;
-
-    const currentReactions = postData.reactions || {};
-    const currentReactionCount = postData.reactionsCount || {};
-    const existingReaction = currentReactions[userProfile.uid];
-
-    let newReactions = { ...currentReactions };
-    let newCounts = { ...currentReactionCount };
-    let newLikesCount = postData.likesCount || 0;
-
-    if (existingReaction === reactionType) {
-      // Removing existing reaction
-      delete newReactions[userProfile.uid];
-      newCounts[reactionType] = Math.max(0, (newCounts[reactionType] || 1) - 1);
-      newLikesCount = Math.max(0, newLikesCount - 1);
-      await deleteDoc(doc(db, 'publications', postId, 'reactions', userProfile.uid));
-    } else {
-      // If switching from another reaction
-      if (existingReaction) {
-        newCounts[existingReaction] = Math.max(0, (newCounts[existingReaction] || 1) - 1);
-      } else {
-        newLikesCount += 1;
-      }
-      newReactions[userProfile.uid] = reactionType;
-      newCounts[reactionType] = (newCounts[reactionType] || 0) + 1;
-
-      await setDoc(doc(db, 'publications', postId, 'reactions', userProfile.uid), {
-        userId: userProfile.uid,
-        userName: userProfile.displayName,
-        userPhoto: userProfile.photoURL,
-        type: reactionType,
-        createdAt: new Date().toISOString(),
-      });
-    }
-
-    await updateDoc(postRef, {
-      reactions: newReactions,
-      reactionsCount: newCounts,
-      likesCount: newLikesCount,
-    });
-  } catch (error) {
-    handleFirestoreError(error, OperationType.UPDATE, postPath);
-  }
+  await apiFetch(`/api/posts/${encodeURIComponent(postId)}/react`, {
+    method: 'POST',
+    body: JSON.stringify({ type: reactionType }),
+  });
 }
 
-// ================= PARTAGE DE PUBLICATION =================
-
 export async function sharePostToFeed(
-  author: UserProfile,
+  _author: UserProfile,
   originalPost: Post,
   captionText?: string
 ): Promise<string> {
-  const newPostId = `post_share_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`;
-  const path = `publications/${newPostId}`;
-  try {
-    const sharedMeta: SharedPostMeta = {
-      id: originalPost.id,
-      authorId: originalPost.authorId,
-      authorName: originalPost.authorName,
-      authorPhoto: originalPost.authorPhoto,
-      authorRole: originalPost.authorRole,
-      content: originalPost.content,
-      mediaUrl: originalPost.mediaUrl,
-      mediaType: originalPost.mediaType,
-      createdAt: originalPost.createdAt,
-    };
-
-    const newPost: Post = {
-      id: newPostId,
-      authorId: author.uid,
-      authorName: author.displayName,
-      authorPhoto: author.photoURL,
-      authorRole: author.role,
-      content: captionText?.trim() || `A partagé la publication de ${originalPost.authorName}`,
-      mediaType: 'none',
-      sharedPost: sharedMeta,
-      likesCount: 0,
-      commentsCount: 0,
-      sharesCount: 0,
-      isFlagged: false,
-      createdAt: new Date().toISOString(),
-      updatedAt: new Date().toISOString(),
-    };
-
-    await setDoc(doc(db, 'publications', newPostId), newPost);
-
-    // Increment share counter on the original post
-    try {
-      await updateDoc(doc(db, 'publications', originalPost.id), {
-        sharesCount: increment(1),
-      });
-    } catch {
-      // non-blocking
-    }
-
-    return newPostId;
-  } catch (error) {
-    handleFirestoreError(error, OperationType.CREATE, path);
-  }
+  const res = await apiFetch<{ post: Post }>(`/api/posts/${encodeURIComponent(originalPost.id)}/share`, {
+    method: 'POST',
+    body: JSON.stringify({ captionText }),
+  });
+  return res.post.id;
 }
 
-// ================= COMMENTAIRES IMBRIQUÉS & LIKES =================
+export function subscribeToComments(postId: string, callback: (comments: Comment[]) => void): Unsubscribe {
+  let active = true;
+  let cached: Comment[] = [];
 
-export async function likeComment(
-  postId: string,
-  commentId: string,
-  userId: string,
-  currentlyLiked: boolean
-): Promise<void> {
-  const path = `publications/${postId}/commentaires/${commentId}`;
-  try {
-    const commRef = doc(db, 'publications', postId, 'commentaires', commentId);
-    await updateDoc(commRef, {
-      likesCount: increment(currentlyLiked ? -1 : 1),
-    });
-  } catch (error) {
-    handleFirestoreError(error, OperationType.UPDATE, path);
-  }
+  const load = async () => {
+    try {
+      const res = await apiFetch<{ comments: Comment[] }>(`/api/comments/${encodeURIComponent(postId)}`);
+      if (active) {
+        cached = res.comments || [];
+        callback(cached);
+      }
+    } catch {
+      // ignore
+    }
+  };
+
+  load();
+
+  const u1 = realtimeClient.subscribe('comment:created', (ev: any) => {
+    if (!active || ev.targetId !== postId || !ev.comment) return;
+    if (!cached.some((c) => c.id === ev.comment.id)) {
+      cached = [...cached, ev.comment];
+      callback(cached);
+    }
+  });
+  const u2 = realtimeClient.subscribe('comment:updated', (ev: any) => {
+    if (!active || !ev.comment) return;
+    cached = cached.map((c) =>
+      c.id === ev.comment.id ? { ...c, likesCount: ev.comment.likesCount, likedBy: ev.comment.likedBy } : c
+    );
+    callback(cached);
+  });
+  const u3 = realtimeClient.subscribe('sync:tick', () => load());
+
+  return () => {
+    active = false;
+    u1();
+    u2();
+    u3();
+  };
+}
+
+export async function addComment(postId: string, commentData: Omit<Comment, 'id' | 'createdAt'>): Promise<string> {
+  const res = await apiFetch<{ comment: Comment }>(`/api/comments/${encodeURIComponent(postId)}`, {
+    method: 'POST',
+    body: JSON.stringify({ content: commentData.content, targetType: 'post' }),
+  });
+  return res.comment.id;
 }
 
 export async function addCommentReply(
@@ -1102,270 +524,611 @@ export async function addCommentReply(
   parentCommentId: string,
   replyData: Omit<Comment, 'id' | 'createdAt'>
 ): Promise<string> {
-  const replyId = `comm_reply_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`;
-  const path = `publications/${postId}/commentaires/${replyId}`;
-  try {
-    const newReply: Comment = {
-      ...replyData,
-      id: replyId,
+  const res = await apiFetch<{ comment: Comment }>(`/api/comments/${encodeURIComponent(postId)}`, {
+    method: 'POST',
+    body: JSON.stringify({
+      content: replyData.content,
+      targetType: 'post',
       parentCommentId,
-      createdAt: new Date().toISOString(),
-    };
-    await setDoc(doc(db, 'publications', postId, 'commentaires', replyId), newReply);
-    await updateDoc(doc(db, 'publications', postId), {
-      commentsCount: increment(1),
+    }),
+  });
+  return res.comment.id;
+}
+
+export async function likeComment(
+  _postId: string,
+  commentId: string,
+  _userId: string,
+  _currentlyLiked: boolean
+): Promise<void> {
+  await apiFetch(`/api/comments/item/${encodeURIComponent(commentId)}/like`, {
+    method: 'POST',
+  });
+}
+
+// ================= REELS OPERATIONS =================
+
+export function subscribeToReels(callback: (reels: Reel[]) => void): Unsubscribe {
+  let active = true;
+  const load = async () => {
+    try {
+      const res = await apiFetch<{ reels: Reel[] }>('/api/reels');
+      if (active) callback(res.reels || []);
+    } catch {
+      // ignore
+    }
+  };
+  load();
+  const u1 = realtimeClient.subscribe('reel:updated', () => load());
+  const u2 = realtimeClient.subscribe('sync:tick', () => load());
+  return () => {
+    active = false;
+    u1();
+    u2();
+  };
+}
+
+export async function createReel(
+  reel: Omit<Reel, 'id' | 'likesCount' | 'commentsCount' | 'sharesCount' | 'isFlagged' | 'createdAt'>
+): Promise<string> {
+  let finalVideoUrl = reel.videoUrl;
+  if (finalVideoUrl.startsWith('data:')) {
+    const uploaded = await apiFetch<{ url: string }>('/api/media/upload', {
+      method: 'POST',
+      body: JSON.stringify({ dataUrl: finalVideoUrl }),
     });
-    return replyId;
-  } catch (error) {
-    handleFirestoreError(error, OperationType.CREATE, path);
+    finalVideoUrl = uploaded.url;
+  }
+  const res = await apiFetch<{ reel: Reel }>('/api/reels', {
+    method: 'POST',
+    body: JSON.stringify({
+      videoUrl: finalVideoUrl,
+      title: reel.title,
+      caption: reel.caption,
+      soundTitle: reel.soundTitle,
+    }),
+  });
+  return res.reel.id;
+}
+
+export async function deleteReel(reelId: string, _authorId?: string): Promise<void> {
+  await apiFetch(`/api/reels/${encodeURIComponent(reelId)}`, { method: 'DELETE' });
+}
+
+export async function toggleLikeReel(reelId: string, _userId: string, _isCurrentlyLiked: boolean): Promise<void> {
+  await apiFetch(`/api/reels/${encodeURIComponent(reelId)}/like`, { method: 'POST' });
+}
+
+export function subscribeToReelLikes(reelId: string, _userId: string, callback: (liked: boolean) => void): Unsubscribe {
+  let active = true;
+  const load = async () => {
+    if (!getAuthToken()) return callback(false);
+    try {
+      const res = await apiFetch<{ liked: boolean }>(`/api/reels/${encodeURIComponent(reelId)}/liked`);
+      if (active) callback(res.liked);
+    } catch {
+      // ignore
+    }
+  };
+  load();
+  const u1 = realtimeClient.subscribe('reel:updated', () => load());
+  return () => {
+    active = false;
+    u1();
+  };
+}
+
+export function subscribeToReelComments(reelId: string, callback: (comments: Comment[]) => void): Unsubscribe {
+  return subscribeToComments(reelId, callback);
+}
+
+export async function addReelComment(reelId: string, commentData: Omit<Comment, 'id' | 'createdAt'>): Promise<string> {
+  const res = await apiFetch<{ comment: Comment }>(`/api/comments/${encodeURIComponent(reelId)}`, {
+    method: 'POST',
+    body: JSON.stringify({ content: commentData.content, targetType: 'reel' }),
+  });
+  return res.comment.id;
+}
+
+// ================= FAVORITES =================
+
+export function subscribeToFavorites(userId: string, callback: (favorites: string[]) => void): Unsubscribe {
+  let active = true;
+  const load = async () => {
+    if (!userId || !getAuthToken()) return callback([]);
+    try {
+      const res = await apiFetch<{ favorites: string[] }>('/api/favorites');
+      if (active) callback(res.favorites || []);
+    } catch {
+      // ignore
+    }
+  };
+  load();
+  const u1 = realtimeClient.subscribe('sync:tick', () => load());
+  return () => {
+    active = false;
+    u1();
+  };
+}
+
+export async function toggleFavorite(_userId: string, postId: string, _isFavorited: boolean): Promise<void> {
+  await apiFetch(`/api/favorites/${encodeURIComponent(postId)}`, { method: 'POST' });
+}
+
+// ================= CONVERSATIONS & REAL-TIME MESSENGER =================
+
+export function subscribeToConversations(
+  userId: string,
+  callback: (conversations: Conversation[]) => void,
+  includeArchived = false
+): Unsubscribe {
+  let active = true;
+  let cached: Conversation[] = [];
+
+  const load = async () => {
+    if (!userId || !getAuthToken()) return callback([]);
+    try {
+      const qs = includeArchived ? '?includeArchived=true' : '';
+      const res = await apiFetch<{ conversations: Conversation[] }>(`/api/conversations${qs}`);
+      if (active) {
+        cached = res.conversations || [];
+        callback(cached);
+      }
+    } catch {
+      // ignore
+    }
+  };
+
+  load();
+
+  const u1 = realtimeClient.subscribe('conversation:updated', () => load());
+  const u2 = realtimeClient.subscribe('message:new', () => load());
+  const u3 = realtimeClient.subscribe('block:updated', () => load());
+  const u4 = realtimeClient.subscribe('presence:update', (ev: any) => {
+    if (!active) return;
+    cached = cached.map((c) => {
+      if (!c.participantDetails?.[ev.userId]) return c;
+      return {
+        ...c,
+        participantDetails: {
+          ...c.participantDetails,
+          [ev.userId]: {
+            ...c.participantDetails[ev.userId],
+            isOnline: ev.isOnline,
+            lastSeenAt: ev.lastSeenAt,
+          },
+        },
+      };
+    });
+    callback(cached);
+  });
+  const u5 = realtimeClient.subscribe('sync:tick', () => load());
+
+  return () => {
+    active = false;
+    u1();
+    u2();
+    u3();
+    u4();
+    u5();
+  };
+}
+
+export async function getOrCreateConversation(_currentUser: UserProfile, targetUser: UserProfile): Promise<string> {
+  const res = await apiFetch<{ conversationId: string }>('/api/conversations', {
+    method: 'POST',
+    body: JSON.stringify({ targetUserId: targetUser.uid }),
+  });
+  return res.conversationId;
+}
+
+export async function archiveConversation(conversationId: string, isArchived: boolean): Promise<void> {
+  await apiFetch(`/api/conversations/${encodeURIComponent(conversationId)}/archive`, {
+    method: 'PATCH',
+    body: JSON.stringify({ isArchived }),
+  });
+}
+
+export async function markConversationRead(conversationId: string): Promise<void> {
+  if (!getAuthToken()) return;
+  await apiFetch(`/api/conversations/${encodeURIComponent(conversationId)}/read`, {
+    method: 'POST',
+  });
+}
+
+export async function deleteConversation(conversationId: string): Promise<void> {
+  await apiFetch(`/api/conversations/${encodeURIComponent(conversationId)}`, {
+    method: 'DELETE',
+  });
+}
+
+export function subscribeToMessages(conversationId: string, callback: (messages: ChatMessage[]) => void): Unsubscribe {
+  let active = true;
+  let cached: ChatMessage[] = [];
+
+  const load = async () => {
+    if (!conversationId || !getAuthToken()) return callback([]);
+    try {
+      const res = await apiFetch<{ messages: ChatMessage[] }>(
+        `/api/conversations/${encodeURIComponent(conversationId)}/messages`
+      );
+      if (active) {
+        cached = res.messages || [];
+        callback(cached);
+      }
+    } catch {
+      // ignore
+    }
+  };
+
+  load();
+
+  const u1 = realtimeClient.subscribe('message:new', (ev: any) => {
+    if (!active || ev.conversationId !== conversationId || !ev.message) return;
+    if (!cached.some((m) => m.id === ev.message.id)) {
+      cached = [...cached, ev.message];
+      callback(cached);
+    }
+  });
+
+  const u2 = realtimeClient.subscribe('message:receipt', (ev: any) => {
+    if (!active || ev.conversationId !== conversationId) return;
+    const readIds = new Set<string>(ev.readMessageIds || []);
+    cached = cached.map((m) =>
+      readIds.has(m.id) ? { ...m, receiptStatus: 'read', isRead: true } : m
+    );
+    callback(cached);
+  });
+
+  const u3 = realtimeClient.subscribe('message:deleted', (ev: any) => {
+    if (!active || ev.conversationId !== conversationId) return;
+    cached = cached.map((m) =>
+      m.id === ev.messageId
+        ? { ...m, isDeleted: true, text: 'Ce message a été supprimé', mediaUrl: undefined, attachments: [] }
+        : m
+    );
+    callback(cached);
+  });
+
+  const u4 = realtimeClient.subscribe('sync:tick', () => load());
+
+  return () => {
+    active = false;
+    u1();
+    u2();
+    u3();
+    u4();
+  };
+}
+
+export async function sendMessage(
+  conversationId: string,
+  message: Omit<ChatMessage, 'id' | 'createdAt'> & { replyToMessageId?: string },
+  _recipientId?: string
+): Promise<string> {
+  let finalMediaUrl = message.mediaUrl;
+  let finalMediaType = message.mediaType;
+
+  if (finalMediaUrl && finalMediaUrl.startsWith('data:')) {
+    const uploaded = await apiFetch<{ url: string; mediaType: 'image' | 'video' }>('/api/media/upload', {
+      method: 'POST',
+      body: JSON.stringify({ dataUrl: finalMediaUrl }),
+    });
+    finalMediaUrl = uploaded.url;
+    finalMediaType = uploaded.mediaType;
+  }
+
+  const res = await apiFetch<{ message: ChatMessage }>(
+    `/api/conversations/${encodeURIComponent(conversationId)}/messages`,
+    {
+      method: 'POST',
+      body: JSON.stringify({
+        text: message.text,
+        replyToMessageId: message.replyToMessageId,
+        mediaUrl: finalMediaUrl,
+        mediaType: finalMediaType,
+      }),
+    }
+  );
+  return res.message.id;
+}
+
+export async function deleteMessage(messageId: string): Promise<void> {
+  await apiFetch(`/api/messages/${encodeURIComponent(messageId)}`, {
+    method: 'DELETE',
+  });
+}
+
+// ================= NOTIFICATIONS & BROADCASTS =================
+
+export function subscribeToNotifications(userId: string, callback: (notifs: AppNotification[]) => void): Unsubscribe {
+  let active = true;
+
+  const load = async () => {
+    if (!userId || !getAuthToken()) return callback([]);
+    try {
+      const res = await apiFetch<{ notifications: AppNotification[] }>('/api/notifications');
+      if (active) callback(res.notifications || []);
+    } catch {
+      // ignore
+    }
+  };
+
+  load();
+
+  const u1 = realtimeClient.subscribe('notification:new', () => load());
+  const u2 = realtimeClient.subscribe('sync:tick', () => load());
+
+  return () => {
+    active = false;
+    u1();
+    u2();
+  };
+}
+
+export async function sendGlobalBroadcast(
+  _adminName: string,
+  _adminPhoto: string,
+  title: string,
+  message: string
+): Promise<string> {
+  const res = await apiFetch<{ notification: AppNotification }>('/api/notifications/broadcast', {
+    method: 'POST',
+    body: JSON.stringify({ title, message }),
+  });
+  return res.notification.id;
+}
+
+export async function markNotificationAsRead(notifId: string): Promise<void> {
+  await apiFetch(`/api/notifications/${encodeURIComponent(notifId)}/read`, { method: 'POST' });
+}
+
+export async function markAllNotificationsRead(): Promise<void> {
+  await apiFetch('/api/notifications/read-all', { method: 'POST' });
+}
+
+// ================= SEED DATA =================
+
+export async function seedInitialCommunityDataIfEmpty(_currentUser: UserProfile): Promise<void> {
+  try {
+    await apiFetch('/api/seed', {
+      method: 'POST',
+      body: JSON.stringify({ force: false }),
+    });
+  } catch {
+    // ignore
   }
 }
 
+export async function reseedRealisticProfiles(): Promise<void> {
+  await apiFetch('/api/seed', {
+    method: 'POST',
+    body: JSON.stringify({ force: true }),
+  });
+}
+
+// ================= STORIES (24H) =================
+
+export function subscribeToStories(callback: (stories: Story[]) => void): Unsubscribe {
+  let active = true;
+  const load = async () => {
+    try {
+      const res = await apiFetch<{ stories: Story[] }>('/api/stories');
+      if (active) callback(res.stories || []);
+    } catch {
+      // ignore
+    }
+  };
+  load();
+  const u1 = realtimeClient.subscribe('story:created', () => load());
+  const u2 = realtimeClient.subscribe('story:updated', () => load());
+  const u3 = realtimeClient.subscribe('sync:tick', () => load());
+  return () => {
+    active = false;
+    u1();
+    u2();
+    u3();
+  };
+}
+
+export async function createStory(story: Omit<Story, 'id' | 'createdAt' | 'expiresAt'>): Promise<string> {
+  let finalMediaUrl = story.mediaUrl;
+  if (finalMediaUrl && finalMediaUrl.startsWith('data:')) {
+    const uploaded = await apiFetch<{ url: string }>('/api/media/upload', {
+      method: 'POST',
+      body: JSON.stringify({ dataUrl: finalMediaUrl }),
+    });
+    finalMediaUrl = uploaded.url;
+  }
+  const res = await apiFetch<{ story: Story }>('/api/stories', {
+    method: 'POST',
+    body: JSON.stringify({
+      type: story.type,
+      content: story.content,
+      mediaUrl: finalMediaUrl,
+      gradient: story.gradient,
+    }),
+  });
+  return res.story.id;
+}
+
+export async function deleteStory(storyId: string): Promise<void> {
+  await apiFetch(`/api/stories/${encodeURIComponent(storyId)}`, { method: 'DELETE' });
+}
+
+export async function recordStoryView(storyId: string, _viewer: StoryViewer): Promise<void> {
+  if (!getAuthToken()) return;
+  await apiFetch(`/api/stories/${encodeURIComponent(storyId)}/view`, { method: 'POST' });
+}
+
+export async function reactToStory(storyId: string, _userId: string, emoji: string): Promise<void> {
+  await apiFetch(`/api/stories/${encodeURIComponent(storyId)}/react`, {
+    method: 'POST',
+    body: JSON.stringify({ emoji }),
+  });
+}
+
 // ================= AMIS & DEMANDES D'AMITIÉ =================
+
+async function fetchFriendsSnapshot() {
+  if (!getAuthToken()) {
+    return { receivedPending: [], sentPending: [], accepted: [] };
+  }
+  return apiFetch<{
+    receivedPending: FriendRequest[];
+    sentPending: FriendRequest[];
+    accepted: FriendRequest[];
+  }>('/api/friends');
+}
 
 export function subscribeToFriendRequests(
   userId: string,
   callback: (requests: FriendRequest[]) => void
 ): Unsubscribe {
-  const path = 'amis';
-  try {
-    const q = query(
-      collection(db, 'amis'),
-      where('receiverId', '==', userId),
-      where('status', '==', 'pending')
-    );
-    return onSnapshot(
-      q,
-      (snapshot) => {
-        const reqs: FriendRequest[] = [];
-        snapshot.forEach((d) => reqs.push({ id: d.id, ...d.data() } as FriendRequest));
-        callback(reqs);
-      },
-      (error) => {
-        handleFirestoreError(error, OperationType.LIST, path);
-      }
-    );
-  } catch (error) {
-    handleFirestoreError(error, OperationType.LIST, path);
-  }
-}
-
-export function subscribeToFriendships(
-  userId: string,
-  callback: (friendships: FriendRequest[]) => void
-): Unsubscribe {
-  const path = 'amis';
-  try {
-    const q = query(collection(db, 'amis'), limit(100));
-    return onSnapshot(
-      q,
-      (snapshot) => {
-        const friends: FriendRequest[] = [];
-        snapshot.forEach((d) => {
-          const item = { id: d.id, ...d.data() } as FriendRequest;
-          if (
-            (item.senderId === userId || item.receiverId === userId) &&
-            item.status === 'accepted'
-          ) {
-            friends.push(item);
-          }
-        });
-        callback(friends);
-      },
-      (error) => {
-        handleFirestoreError(error, OperationType.LIST, path);
-      }
-    );
-  } catch (error) {
-    handleFirestoreError(error, OperationType.LIST, path);
-  }
-}
-
-export async function sendFriendRequest(
-  sender: UserProfile,
-  receiver: UserProfile
-): Promise<string> {
-  const reqId = `friend_${[sender.uid, receiver.uid].sort().join('_')}`;
-  const path = `amis/${reqId}`;
-  try {
-    const newReq: FriendRequest = {
-      id: reqId,
-      senderId: sender.uid,
-      receiverId: receiver.uid,
-      status: 'pending',
-      senderDetails: {
-        displayName: sender.displayName,
-        photoURL: sender.photoURL,
-        city: sender.city,
-        profession: sender.profession,
-      },
-      receiverDetails: {
-        displayName: receiver.displayName,
-        photoURL: receiver.photoURL,
-        city: receiver.city,
-        profession: receiver.profession,
-      },
-      createdAt: new Date().toISOString(),
-      updatedAt: new Date().toISOString(),
-    };
-    await setDoc(doc(db, 'amis', reqId), newReq);
-
-    // Send notification to receiver
-    await sendNotification({
-      targetUserId: receiver.uid,
-      type: 'friend_request',
-      title: 'Nouvelle demande d’ami !',
-      message: `${sender.displayName} vous a envoyé une demande d'ami.`,
-      senderId: sender.uid,
-      senderName: sender.displayName,
-      senderPhoto: sender.photoURL,
-    });
-
-    return reqId;
-  } catch (error) {
-    handleFirestoreError(error, OperationType.WRITE, path);
-  }
-}
-
-export async function acceptFriendRequest(
-  requestId: string,
-  senderId: string,
-  receiverId: string
-): Promise<void> {
-  const path = `amis/${requestId}`;
-  try {
-    await updateDoc(doc(db, 'amis', requestId), {
-      status: 'accepted',
-      updatedAt: new Date().toISOString(),
-    });
-
-    // Update friendsCount for both
+  let active = true;
+  const load = async () => {
+    if (!userId || !getAuthToken()) return callback([]);
     try {
-      await updateDoc(doc(db, 'utilisateurs', senderId), {
-        friendsCount: increment(1),
-      });
-      await updateDoc(doc(db, 'utilisateurs', receiverId), {
-        friendsCount: increment(1),
-      });
+      const data = await fetchFriendsSnapshot();
+      if (active) callback(data.receivedPending || []);
     } catch {
-      // non-blocking
+      // ignore
     }
-  } catch (error) {
-    handleFirestoreError(error, OperationType.UPDATE, path);
-  }
-}
-
-export async function declineFriendRequest(requestId: string): Promise<void> {
-  const path = `amis/${requestId}`;
-  try {
-    await deleteDoc(doc(db, 'amis', requestId));
-  } catch (error) {
-    handleFirestoreError(error, OperationType.DELETE, path);
-  }
-}
-
-export async function cancelFriendRequest(requestId: string): Promise<void> {
-  const path = `amis/${requestId}`;
-  try {
-    await deleteDoc(doc(db, 'amis', requestId));
-  } catch (error) {
-    handleFirestoreError(error, OperationType.DELETE, path);
-  }
-}
-
-export async function removeFriendship(
-  friendshipId: string,
-  user1Id: string,
-  user2Id: string
-): Promise<void> {
-  const path = `amis/${friendshipId}`;
-  try {
-    await deleteDoc(doc(db, 'amis', friendshipId));
-    try {
-      await updateDoc(doc(db, 'utilisateurs', user1Id), {
-        friendsCount: increment(-1),
-      });
-      await updateDoc(doc(db, 'utilisateurs', user2Id), {
-        friendsCount: increment(-1),
-      });
-    } catch {
-      // non-blocking
-    }
-  } catch (error) {
-    handleFirestoreError(error, OperationType.DELETE, path);
-  }
+  };
+  load();
+  const u1 = realtimeClient.subscribe('friends:updated', () => load());
+  const u2 = realtimeClient.subscribe('sync:tick', () => load());
+  return () => {
+    active = false;
+    u1();
+    u2();
+  };
 }
 
 export function subscribeToSentFriendRequests(
   userId: string,
   callback: (requests: FriendRequest[]) => void
 ): Unsubscribe {
-  const path = 'amis';
+  let active = true;
+  const load = async () => {
+    if (!userId || !getAuthToken()) return callback([]);
+    try {
+      const data = await fetchFriendsSnapshot();
+      if (active) callback(data.sentPending || []);
+    } catch {
+      // ignore
+    }
+  };
+  load();
+  const u1 = realtimeClient.subscribe('friends:updated', () => load());
+  const u2 = realtimeClient.subscribe('sync:tick', () => load());
+  return () => {
+    active = false;
+    u1();
+    u2();
+  };
+}
+
+export function subscribeToFriendships(
+  userId: string,
+  callback: (friendships: FriendRequest[]) => void
+): Unsubscribe {
+  let active = true;
+  const load = async () => {
+    if (!userId || !getAuthToken()) return callback([]);
+    try {
+      const data = await fetchFriendsSnapshot();
+      if (active) callback(data.accepted || []);
+    } catch {
+      // ignore
+    }
+  };
+  load();
+  const u1 = realtimeClient.subscribe('friends:updated', () => load());
+  const u2 = realtimeClient.subscribe('sync:tick', () => load());
+  return () => {
+    active = false;
+    u1();
+    u2();
+  };
+}
+
+export async function sendFriendRequest(_sender: UserProfile, receiver: UserProfile): Promise<string> {
+  const res = await apiFetch<{ id: string }>('/api/friends/request', {
+    method: 'POST',
+    body: JSON.stringify({ receiverId: receiver.uid }),
+  });
+  return res.id;
+}
+
+export async function acceptFriendRequest(
+  requestId: string,
+  _senderId: string,
+  _receiverId: string
+): Promise<void> {
+  await apiFetch(`/api/friends/accept/${encodeURIComponent(requestId)}`, {
+    method: 'POST',
+  });
+}
+
+export async function declineFriendRequest(requestId: string): Promise<void> {
+  await apiFetch(`/api/friends/${encodeURIComponent(requestId)}`, { method: 'DELETE' });
+}
+
+export async function cancelFriendRequest(requestId: string): Promise<void> {
+  await apiFetch(`/api/friends/${encodeURIComponent(requestId)}`, { method: 'DELETE' });
+}
+
+export async function removeFriendship(
+  friendshipId: string,
+  _user1Id: string,
+  _user2Id: string
+): Promise<void> {
+  await apiFetch(`/api/friends/${encodeURIComponent(friendshipId)}`, { method: 'DELETE' });
+}
+
+export async function getFollowingUserIds(): Promise<string[]> {
+  if (!getAuthToken()) return [];
   try {
-    const q = query(
-      collection(db, 'amis'),
-      where('senderId', '==', userId),
-      where('status', '==', 'pending')
-    );
-    return onSnapshot(
-      q,
-      (snapshot) => {
-        const reqs: FriendRequest[] = [];
-        snapshot.forEach((d) => reqs.push({ id: d.id, ...d.data() } as FriendRequest));
-        callback(reqs);
-      },
-      (error) => {
-        handleFirestoreError(error, OperationType.LIST, path);
-      }
-    );
-  } catch (error) {
-    handleFirestoreError(error, OperationType.LIST, path);
+    const res = await apiFetch<{ followingIds: string[] }>('/api/follows');
+    return res.followingIds || [];
+  } catch {
+    return [];
   }
 }
 
 export async function toggleFollowUser(
-  currentUserId: string,
+  _currentUserId: string,
   targetUserId: string,
-  isFollowing: boolean
+  _isFollowing: boolean
 ): Promise<void> {
-  try {
-    await updateDoc(doc(db, 'utilisateurs', targetUserId), {
-      followersCount: increment(isFollowing ? -1 : 1),
-    });
-    await updateDoc(doc(db, 'utilisateurs', currentUserId), {
-      followingCount: increment(isFollowing ? -1 : 1),
-    });
-  } catch (error) {
-    console.warn('Error updating follow counts:', error);
-  }
+  await apiFetch(`/api/follows/${encodeURIComponent(targetUserId)}`, { method: 'POST' });
 }
 
 // ================= ANNONCES OFFICIELLES DE L'ADMINISTRATION =================
 
-export function subscribeToAnnouncements(
-  callback: (annonces: Annonce[]) => void
-): Unsubscribe {
-  const path = 'annonces';
-  try {
-    const q = query(collection(db, 'annonces'), orderBy('createdAt', 'desc'), limit(50));
-    return onSnapshot(
-      q,
-      (snapshot) => {
-        const annonces: Annonce[] = [];
-        snapshot.forEach((d) => annonces.push({ id: d.id, ...d.data() } as Annonce));
-        callback(annonces);
-      },
-      (error) => {
-        handleFirestoreError(error, OperationType.LIST, path);
-      }
-    );
-  } catch (error) {
-    handleFirestoreError(error, OperationType.LIST, path);
-  }
+export function subscribeToAnnouncements(callback: (annonces: Annonce[]) => void): Unsubscribe {
+  let active = true;
+  const load = async () => {
+    try {
+      const res = await apiFetch<{ announcements: Annonce[] }>('/api/announcements');
+      if (active) callback(res.announcements || []);
+    } catch {
+      // ignore
+    }
+  };
+  load();
+  const u1 = realtimeClient.subscribe('announcement:created', () => load());
+  const u2 = realtimeClient.subscribe('sync:tick', () => load());
+  return () => {
+    active = false;
+    u1();
+    u2();
+  };
 }
 
 export async function createAnnouncement(
-  admin: UserProfile,
+  _admin: UserProfile,
   data: {
     title: string;
     content: string;
@@ -1375,89 +1138,47 @@ export async function createAnnouncement(
     pinned?: boolean;
   }
 ): Promise<string> {
-  const annonceId = `annonce_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`;
-  const path = `annonces/${annonceId}`;
-  try {
-    const newAnnonce: Annonce = {
-      id: annonceId,
-      authorId: admin.uid,
-      authorName: admin.displayName,
-      authorPhoto: admin.photoURL,
-      title: data.title.trim(),
-      content: data.content.trim(),
-      mediaUrl: data.mediaUrl?.trim() || undefined,
-      mediaType: data.mediaType || (data.mediaUrl ? 'image' : 'none'),
-      priority: data.priority || 'info',
-      pinned: data.pinned ?? true,
-      createdAt: new Date().toISOString(),
-      updatedAt: new Date().toISOString(),
-    };
-
-    // 1. Enregistrer dans la collection permanente annonces
-    await setDoc(doc(db, 'annonces', annonceId), newAnnonce);
-
-    // 2. Publier dans le fil d'actualités des membres avec badge officiel
-    await createPublication({
-      authorId: admin.uid,
-      authorName: admin.displayName,
-      authorPhoto: admin.photoURL,
-      authorRole: 'admin',
-      content: `📢 [ANNONCE OFFICIELLE : ${data.title.trim()}]\n\n${data.content.trim()}`,
-      mediaUrl: data.mediaUrl?.trim() || undefined,
-      mediaType: data.mediaType || (data.mediaUrl ? 'image' : 'none'),
-      isAnnouncement: true,
-      announcementPriority: data.priority || 'info',
-      privacy: 'public',
-      tags: ['AnnonceOfficielle', 'AgoraLink', data.priority || 'Info'],
+  let finalMediaUrl = data.mediaUrl;
+  let finalMediaType = data.mediaType;
+  if (finalMediaUrl && finalMediaUrl.startsWith('data:')) {
+    const uploaded = await apiFetch<{ url: string; mediaType: 'image' | 'video' }>('/api/media/upload', {
+      method: 'POST',
+      body: JSON.stringify({ dataUrl: finalMediaUrl }),
     });
-
-    // 3. Envoyer la notification globale persistante à TOUS les comptes existants et futurs
-    await sendNotification({
-      targetUserId: 'all',
-      type: 'admin',
-      title: `📢 Annonce : ${data.title.trim()}`,
-      message: data.content.trim().slice(0, 150) + (data.content.length > 150 ? '...' : ''),
-      senderId: admin.uid,
-      senderName: admin.displayName,
-      senderPhoto: admin.photoURL,
-    });
-
-    return annonceId;
-  } catch (error) {
-    handleFirestoreError(error, OperationType.CREATE, path);
+    finalMediaUrl = uploaded.url;
+    finalMediaType = uploaded.mediaType;
   }
+
+  const res = await apiFetch<{ annonceId: string }>('/api/announcements', {
+    method: 'POST',
+    body: JSON.stringify({
+      title: data.title,
+      content: data.content,
+      mediaUrl: finalMediaUrl,
+      mediaType: finalMediaType,
+      priority: data.priority,
+      pinned: data.pinned,
+    }),
+  });
+  return res.annonceId;
 }
 
 export async function editAnnouncement(
   annonceId: string,
   updates: Partial<Pick<Annonce, 'title' | 'content' | 'mediaUrl' | 'mediaType' | 'priority' | 'pinned'>>
 ): Promise<void> {
-  const path = `annonces/${annonceId}`;
-  try {
-    await updateDoc(doc(db, 'annonces', annonceId), {
-      ...updates,
-      updatedAt: new Date().toISOString(),
-    });
-  } catch (error) {
-    handleFirestoreError(error, OperationType.UPDATE, path);
+  const cleanUpdates = { ...updates };
+  if (cleanUpdates.mediaUrl && cleanUpdates.mediaUrl.startsWith('data:')) {
+    const uploaded = await uploadDataUrl(cleanUpdates.mediaUrl);
+    cleanUpdates.mediaUrl = uploaded.url;
+    cleanUpdates.mediaType = uploaded.mediaType;
   }
+  await apiFetch(`/api/announcements/${encodeURIComponent(annonceId)}`, {
+    method: 'PATCH',
+    body: JSON.stringify(cleanUpdates),
+  });
 }
 
 export async function deleteAnnouncement(annonceId: string): Promise<void> {
-  const path = `annonces/${annonceId}`;
-  try {
-    await deleteDoc(doc(db, 'annonces', annonceId));
-  } catch (error) {
-    handleFirestoreError(error, OperationType.DELETE, path);
-  }
+  await apiFetch(`/api/announcements/${encodeURIComponent(annonceId)}`, { method: 'DELETE' });
 }
-
-export async function deleteConversation(conversationId: string): Promise<void> {
-  const path = `conversations/${conversationId}`;
-  try {
-    await deleteDoc(doc(db, 'conversations', conversationId));
-  } catch (error) {
-    handleFirestoreError(error, OperationType.DELETE, path);
-  }
-}
-

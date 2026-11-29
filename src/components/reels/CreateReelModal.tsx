@@ -1,7 +1,7 @@
-import React, { useState } from 'react';
-import { Film, Music, X, Send, AlertCircle, Video } from 'lucide-react';
+import React, { useState, useRef } from 'react';
+import { Film, Music, X, AlertCircle, Upload } from 'lucide-react';
 import { useAuth } from '../../context/AuthContext';
-import { createReel } from '../../firebase/firestoreService';
+import { createReel, uploadMediaFile } from '../../firebase/firestoreService';
 
 interface CreateReelModalProps {
   isOpen: boolean;
@@ -17,8 +17,10 @@ export function CreateReelModal({ isOpen, onClose, onReelCreated }: CreateReelMo
   const [videoUrl, setVideoUrl] = useState(
     'https://commondatastorage.googleapis.com/gtv-videos-bucket/sample/ForBiggerBlazes.mp4'
   );
+  const [isUploadingVideo, setIsUploadingVideo] = useState(false);
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
 
   if (!isOpen) return null;
 
@@ -28,6 +30,28 @@ export function CreateReelModal({ isOpen, onClose, onReelCreated }: CreateReelMo
     { label: 'Désert & Exploration', url: 'https://commondatastorage.googleapis.com/gtv-videos-bucket/sample/WeAreGoingOnBullrun.mp4' },
     { label: 'Nature Sauvage', url: 'https://commondatastorage.googleapis.com/gtv-videos-bucket/sample/ForBiggerFun.mp4' },
   ];
+
+  const handleVideoFileSelect = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    if (!file.type.startsWith('video/')) {
+      setErrorMsg('Veuillez choisir une vidéo valide (MP4, WebM ou MOV).');
+      e.target.value = '';
+      return;
+    }
+
+    setErrorMsg(null);
+    setIsUploadingVideo(true);
+    try {
+      const uploaded = await uploadMediaFile(file);
+      setVideoUrl(uploaded.url);
+    } catch (err: any) {
+      setErrorMsg(err?.message || 'Erreur lors du téléversement de la vidéo.');
+    } finally {
+      setIsUploadingVideo(false);
+      e.target.value = '';
+    }
+  };
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -59,17 +83,16 @@ export function CreateReelModal({ isOpen, onClose, onReelCreated }: CreateReelMo
       setCaption('');
       if (onReelCreated) onReelCreated();
       onClose();
-    } catch (err) {
-      setErrorMsg('Erreur lors de la publication du Reel.');
+    } catch (err: any) {
+      setErrorMsg(err?.message || 'Erreur lors de la publication du Reel.');
     } finally {
       setIsSubmitting(false);
     }
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/70 backdrop-blur-sm animate-fade-in">
-      <div className="relative w-full max-w-md bg-white rounded-3xl shadow-2xl border border-slate-100 p-6">
-        
+    <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/70 backdrop-blur-sm animate-fade-in overflow-y-auto">
+      <div className="relative w-full max-w-md bg-white rounded-3xl shadow-2xl border border-slate-100 p-6 my-auto">
         <div className="flex items-center justify-between pb-3 border-b border-slate-100 mb-4">
           <div className="flex items-center gap-2.5">
             <div className="w-9 h-9 rounded-xl bg-rose-50 text-rose-600 flex items-center justify-center">
@@ -81,6 +104,7 @@ export function CreateReelModal({ isOpen, onClose, onReelCreated }: CreateReelMo
             </div>
           </div>
           <button
+            type="button"
             onClick={onClose}
             className="p-1.5 rounded-xl text-slate-400 hover:text-slate-600 hover:bg-slate-100 transition"
           >
@@ -111,17 +135,46 @@ export function CreateReelModal({ isOpen, onClose, onReelCreated }: CreateReelMo
           </div>
 
           <div>
-            <label className="block text-xs font-semibold text-slate-700 mb-1">
-              Lien de la vidéo (MP4 ou WebM)
-            </label>
+            <div className="flex items-center justify-between mb-1">
+              <label className="block text-xs font-semibold text-slate-700">
+                Vidéo (Téléverser ou lien MP4 / WebM)
+              </label>
+              <button
+                type="button"
+                disabled={isUploadingVideo}
+                onClick={() => fileInputRef.current?.click()}
+                className="px-2.5 py-1 rounded-lg bg-rose-50 hover:bg-rose-100 text-rose-700 text-[11px] font-semibold flex items-center gap-1 transition disabled:opacity-50"
+              >
+                {isUploadingVideo ? (
+                  <span className="w-3 h-3 border-2 border-rose-600 border-t-transparent rounded-full animate-spin" />
+                ) : (
+                  <Upload className="w-3 h-3" />
+                )}
+                <span>{isUploadingVideo ? 'Téléversement...' : 'Importer une vidéo'}</span>
+              </button>
+              <input
+                ref={fileInputRef}
+                type="file"
+                accept="video/mp4,video/webm,video/quicktime"
+                onChange={handleVideoFileSelect}
+                className="hidden"
+              />
+            </div>
+
             <input
-              type="url"
+              type="text"
               required
-              placeholder="https://..."
+              placeholder="https://... ou /uploads/..."
               value={videoUrl}
               onChange={(e) => setVideoUrl(e.target.value)}
               className="w-full px-3 py-2 text-xs bg-slate-50 border border-slate-200 rounded-xl focus:bg-white focus:outline-none focus:ring-2 focus:ring-blue-500/20 focus:border-blue-600 font-mono"
             />
+
+            {videoUrl && (
+              <div className="mt-2 rounded-xl overflow-hidden bg-black max-h-36 border border-slate-200">
+                <video src={videoUrl} controls playsInline className="w-full max-h-36 object-contain" />
+              </div>
+            )}
 
             <div className="mt-2">
               <span className="text-[10px] text-slate-400 uppercase font-bold tracking-wider">
@@ -177,7 +230,7 @@ export function CreateReelModal({ isOpen, onClose, onReelCreated }: CreateReelMo
 
           <button
             type="submit"
-            disabled={isSubmitting}
+            disabled={isSubmitting || isUploadingVideo}
             className="w-full mt-2 py-3 px-4 bg-gradient-to-r from-rose-500 to-indigo-600 hover:from-rose-600 hover:to-indigo-700 text-white font-semibold text-xs rounded-xl shadow-md shadow-rose-500/20 flex items-center justify-center gap-2 transition disabled:opacity-50"
           >
             {isSubmitting ? 'Publication...' : 'Publier le Reel'}
@@ -187,3 +240,4 @@ export function CreateReelModal({ isOpen, onClose, onReelCreated }: CreateReelMo
     </div>
   );
 }
+

@@ -1,7 +1,7 @@
 import React, { useState, useRef } from 'react';
 import { Sparkles, Image as ImageIcon, Type, Video, X, Send, AlertCircle, Palette } from 'lucide-react';
 import { useAuth } from '../../context/AuthContext';
-import { createStory, compressImageFile, readMediaFileAsDataUrl } from '../../firebase/firestoreService';
+import { createStory, uploadMediaFile } from '../../firebase/firestoreService';
 
 interface CreateStoryModalProps {
   isOpen: boolean;
@@ -48,19 +48,11 @@ export function CreateStoryModal({ isOpen, onClose, onStoryCreated }: CreateStor
     setIsCompressing(true);
 
     try {
-      if (file.type.startsWith('image/')) {
-        const compressed = await compressImageFile(file, 1080, 0.85);
-        setMediaUrl(compressed);
-        setStoryType('image');
-      } else if (file.type.startsWith('video/')) {
-        const videoData = await readMediaFileAsDataUrl(file);
-        setMediaUrl(videoData);
-        setStoryType('video');
-      } else {
-        setErrorMsg('Veuillez sélectionner un fichier image ou vidéo.');
-      }
-    } catch (err) {
-      setErrorMsg('Erreur lors du traitement du fichier média.');
+      const uploaded = await uploadMediaFile(file);
+      setMediaUrl(uploaded.url);
+      setStoryType(uploaded.mediaType);
+    } catch (err: any) {
+      setErrorMsg(err?.message || 'Erreur lors du téléversement du fichier média.');
     } finally {
       setIsCompressing(false);
       if (fileInputRef.current) fileInputRef.current.value = '';
@@ -99,8 +91,8 @@ export function CreateStoryModal({ isOpen, onClose, onStoryCreated }: CreateStor
       setMediaUrl(null);
       if (onStoryCreated) onStoryCreated();
       onClose();
-    } catch (err) {
-      setErrorMsg('Erreur lors de la publication de la story.');
+    } catch (err: any) {
+      setErrorMsg(err?.message || 'Erreur lors de la publication de la story.');
     } finally {
       setIsSubmitting(false);
     }
@@ -189,7 +181,7 @@ export function CreateStoryModal({ isOpen, onClose, onStoryCreated }: CreateStor
         {isCompressing && (
           <div className="mb-3.5 p-3 rounded-xl bg-blue-50 border border-blue-200 text-blue-700 text-xs flex items-center gap-2">
             <div className="w-4 h-4 border-2 border-blue-600 border-t-transparent rounded-full animate-spin"></div>
-            <span>Chargement et compression de votre photo depuis la galerie...</span>
+            <span>Téléversement du média de votre story...</span>
           </div>
         )}
 

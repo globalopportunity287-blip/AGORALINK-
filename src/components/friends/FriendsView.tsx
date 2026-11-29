@@ -58,9 +58,12 @@ export function FriendsView({
     return () => unsub && unsub();
   }, [userProfile?.uid]);
 
-  // Subscribe to friend requests & friendships
+  // Subscribe to friend requests, friendships & follows
   useEffect(() => {
-    if (!userProfile) return;
+    if (!userProfile) {
+      setFollowedUserIds([]);
+      return;
+    }
 
     const unsubReq = subscribeToFriendRequests(userProfile.uid, (reqs) => {
       setReceivedRequests(reqs);
@@ -73,6 +76,16 @@ export function FriendsView({
     const unsubFriends = subscribeToFriendships(userProfile.uid, (friends) => {
       setAcceptedFriendships(friends);
     });
+
+    import('../../services/authTokenStore')
+      .then(({ apiFetch, getAuthToken }) => {
+        if (!getAuthToken()) return;
+        return apiFetch<{ followingIds: string[] }>('/api/follows');
+      })
+      .then((res) => {
+        if (res?.followingIds) setFollowedUserIds(res.followingIds);
+      })
+      .catch(() => {});
 
     return () => {
       unsubReq && unsubReq();

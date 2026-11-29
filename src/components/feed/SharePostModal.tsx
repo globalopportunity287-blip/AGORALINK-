@@ -122,12 +122,21 @@ export function SharePostModal({ post, isOpen, onClose, onPostShared }: SharePos
               <p className="text-slate-700 line-clamp-3 leading-relaxed">{post.content}</p>
 
               {post.mediaUrl && (
-                <div className="rounded-xl overflow-hidden max-h-36 border border-slate-200 mt-2">
-                  <img
-                    src={post.mediaUrl}
-                    alt="Média original"
-                    className="w-full h-36 object-cover"
-                  />
+                <div className="rounded-xl overflow-hidden max-h-36 border border-slate-200 mt-2 bg-black">
+                  {post.mediaType === 'video' ? (
+                    <video
+                      src={post.mediaUrl}
+                      controls
+                      playsInline
+                      className="w-full max-h-36"
+                    />
+                  ) : (
+                    <img
+                      src={post.mediaUrl}
+                      alt="Média original"
+                      className="w-full h-36 object-cover"
+                    />
+                  )}
                 </div>
               )}
             </div>

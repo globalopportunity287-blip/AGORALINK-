@@ -21,6 +21,7 @@ import {
   Video as VideoIcon,
   X,
   Clock,
+  AlertCircle,
 } from 'lucide-react';
 import { useAuth, ADMIN_EMAIL } from '../../context/AuthContext';
 import {
@@ -37,8 +38,7 @@ import {
   createAnnouncement,
   editAnnouncement,
   deleteAnnouncement,
-  compressImageFile,
-  readMediaFileAsDataUrl,
+  uploadMediaFile,
 } from '../../firebase/firestoreService';
 import type { UserProfile, Post, Reel, Annonce } from '../../firebase/types';
 import { RoleBadge } from '../common/RoleBadge';
@@ -63,12 +63,13 @@ export function AdminPanel({ onBack }: AdminPanelProps) {
   const [content, setContent] = useState('');
   const [priority, setPriority] = useState<'info' | 'nouveaute' | 'urgent'>('info');
   const [pinned, setPinned] = useState(true);
-  const [mediaFile, setMediaFile] = useState<File | null>(null);
   const [mediaPreview, setMediaPreview] = useState<string | null>(null);
   const [mediaType, setMediaType] = useState<'image' | 'video' | 'none'>('none');
   const [mediaUrlInput, setMediaUrlInput] = useState('');
+  const [isUploadingMedia, setIsUploadingMedia] = useState(false);
   const [isPublishing, setIsPublishing] = useState(false);
   const [actionSuccessMessage, setActionSuccessMessage] = useState<string | null>(null);
+  const [actionErrorMessage, setActionErrorMessage] = useState<string | null>(null);
 
   // Edit announcement modal state
   const [editingAnnonce, setEditingAnnonce] = useState<Annonce | null>(null);
@@ -118,22 +119,17 @@ export function AdminPanel({ onBack }: AdminPanelProps) {
     const file = e.target.files?.[0];
     if (!file) return;
 
-    if (file.type.startsWith('image/')) {
-      setMediaType('image');
-      try {
-        const compressed = await compressImageFile(file, 1080, 0.82);
-        setMediaPreview(compressed);
-        setMediaFile(file);
-      } catch {
-        const raw = await readMediaFileAsDataUrl(file);
-        setMediaPreview(raw);
-        setMediaFile(file);
-      }
-    } else if (file.type.startsWith('video/')) {
-      setMediaType('video');
-      const raw = await readMediaFileAsDataUrl(file);
-      setMediaPreview(raw);
-      setMediaFile(file);
+    setActionErrorMessage(null);
+    setIsUploadingMedia(true);
+    try {
+      const uploaded = await uploadMediaFile(file);
+      setMediaPreview(uploaded.url);
+      setMediaType(uploaded.mediaType);
+    } catch (err: any) {
+      setActionErrorMessage(err?.message || 'Erreur lors du téléversement du média.');
+    } finally {
+      setIsUploadingMedia(false);
+      e.target.value = '';
     }
   };
 
@@ -142,10 +138,11 @@ export function AdminPanel({ onBack }: AdminPanelProps) {
     if (!title.trim() || !content.trim() || !userProfile) return;
 
     setIsPublishing(true);
+    setActionErrorMessage(null);
     try {
       let finalMediaUrl = mediaPreview || (mediaUrlInput.trim() ? mediaUrlInput.trim() : undefined);
       let finalMediaType = mediaType;
-      if (!finalMediaUrl && mediaUrlInput.trim()) {
+      if (!mediaPreview && mediaUrlInput.trim()) {
         finalMediaUrl = mediaUrlInput.trim();
         finalMediaType = 'image';
       }
@@ -161,7 +158,6 @@ export function AdminPanel({ onBack }: AdminPanelProps) {
 
       setTitle('');
       setContent('');
-      setMediaFile(null);
       setMediaPreview(null);
       setMediaUrlInput('');
       setMediaType('none');
@@ -169,8 +165,9 @@ export function AdminPanel({ onBack }: AdminPanelProps) {
 
       setActionSuccessMessage('Annonce officielle diffusée avec succès à tous les utilisateurs d’AgoraLink !');
       setTimeout(() => setActionSuccessMessage(null), 5000);
-    } catch (err) {
+    } catch (err: any) {
       console.error('Error creating announcement:', err);
+      setActionErrorMessage(err?.message || "Erreur lors de la diffusion de l'annonce.");
     } finally {
       setIsPublishing(false);
     }
@@ -307,6 +304,18 @@ export function AdminPanel({ onBack }: AdminPanelProps) {
         <div className="p-4 rounded-2xl bg-emerald-50 border border-emerald-200 text-emerald-800 text-xs flex items-center gap-2.5 animate-fade-in shadow-xs">
           <CheckCircle className="w-5 h-5 text-emerald-600 shrink-0" />
           <span>{actionSuccessMessage}</span>
+        </div>
+      )}
+
+      {actionErrorMessage && (
+        <div className="p-4 rounded-2xl bg-rose-50 border border-rose-200 text-rose-800 text-xs flex items-center justify-between gap-2.5 animate-fade-in shadow-xs">
+          <div className="flex items-center gap-2.5">
+            <AlertCircle className="w-5 h-5 text-rose-600 shrink-0" />
+            <span>{actionErrorMessage}</span>
+          </div>
+          <button onClick={() => setActionErrorMessage(null)} className="text-rose-500 hover:text-rose-800">
+            <X className="w-4 h-4" />
+          </button>
         </div>
       )}
 
@@ -515,10 +524,11 @@ export function AdminPanel({ onBack }: AdminPanelProps) {
                 <div className="flex items-center gap-2">
                   <label className="flex-1 py-2 px-3 border border-dashed border-slate-300 rounded-xl bg-slate-50 hover:bg-slate-100 cursor-pointer flex items-center justify-center gap-2 text-xs text-slate-600 transition">
                     <ImageIcon className="w-4 h-4 text-blue-600" />
-                    <span>Choisir un fichier galerie / vidéo</span>
+                    <span>{isUploadingMedia ? 'Téléversement en cours...' : 'Choisir un fichier galerie / vidéo'}</span>
                     <input
                       type="file"
                       accept="image/*,video/*"
+                      disabled={isUploadingMedia}
                       onChange={handleFileChange}
                       className="hidden"
                     />
@@ -528,7 +538,6 @@ export function AdminPanel({ onBack }: AdminPanelProps) {
                     <button
                       type="button"
                       onClick={() => {
-                        setMediaFile(null);
                         setMediaPreview(null);
                         setMediaType('none');
                       }}
@@ -569,7 +578,7 @@ export function AdminPanel({ onBack }: AdminPanelProps) {
 
               <button
                 type="submit"
-                disabled={isPublishing || !title.trim() || !content.trim()}
+                disabled={isPublishing || isUploadingMedia || !title.trim() || !content.trim()}
                 className="w-full py-3 px-4 bg-gradient-to-r from-amber-500 to-indigo-600 hover:from-amber-600 hover:to-indigo-700 text-white font-bold text-xs rounded-xl shadow-md shadow-amber-500/20 flex items-center justify-center gap-2 transition disabled:opacity-50"
               >
                 {isPublishing ? (
@@ -1037,12 +1046,12 @@ export function AdminPanel({ onBack }: AdminPanelProps) {
             </h3>
             <p className="text-xs text-slate-600 leading-relaxed">
               Attribution automatique configurée : L'adresse <strong>{ADMIN_EMAIL}</strong> bénéficie
-              de tous les privilèges d'administration et de modération sur Firestore.
+              de tous les privilèges d'administration, de modération et de diffusion sur AgoraLink.
             </p>
             <div className="p-3 bg-slate-50 rounded-2xl border border-slate-200 text-xs font-mono text-slate-700 space-y-1">
-              <div>• Base de données : <strong>ai-studio-f4f837c2-9186-49cb-bb62-ff3e5eb87437</strong></div>
-              <div>• Règles de sécurité : <strong>firestore.rules (ABAC v2 déployé)</strong></div>
-              <div>• Collection annonces : <strong>Sécurisée & Publique en lecture</strong></div>
+              <div>• Base de données : <strong>PostgreSQL + Temps réel WebSocket</strong></div>
+              <div>• Stockage médias : <strong>Vercel Blob (OIDC) avec repli sécurisé</strong></div>
+              <div>• Diffusion annonces : <strong>Persistée & synchronisée en direct</strong></div>
             </div>
           </div>
 

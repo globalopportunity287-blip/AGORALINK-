@@ -1,5 +1,5 @@
-import React, { useState } from 'react';
-import { X, Save, AlertCircle, Globe, Users, Lock, Palette } from 'lucide-react';
+import React, { useState, useEffect } from 'react';
+import { X, Save, AlertCircle } from 'lucide-react';
 import { useAuth } from '../../context/AuthContext';
 import { editPublication } from '../../firebase/firestoreService';
 import type { Post } from '../../firebase/types';
@@ -12,12 +12,21 @@ interface EditPostModalProps {
 }
 
 export function EditPostModal({ post, isOpen, onClose, onPostUpdated }: EditPostModalProps) {
-  const { userProfile, isAdmin } = useAuth();
+  const { userProfile } = useAuth();
   const [content, setContent] = useState(post.content);
   const [privacy, setPrivacy] = useState<'public' | 'friends' | 'only_me'>(post.privacy || 'public');
   const [selectedGradient, setSelectedGradient] = useState<string | null>(post.bgGradient || null);
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (isOpen) {
+      setContent(post.content);
+      setPrivacy(post.privacy || 'public');
+      setSelectedGradient(post.bgGradient || null);
+      setErrorMsg(null);
+    }
+  }, [isOpen, post.id, post.content, post.privacy, post.bgGradient]);
 
   if (!isOpen) return null;
 

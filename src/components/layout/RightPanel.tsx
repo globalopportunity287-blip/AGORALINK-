@@ -47,7 +47,7 @@ export function RightPanel({ onSelectMemberForChat, onFilterTag, onViewUserProfi
           </span>
         </div>
         <p className="text-xs font-medium text-white/95 leading-snug">
-          Plateforme sociale connectée en temps réel avec Firebase Auth & Firestore.
+          Plateforme sociale avec fil d&apos;actualité et messagerie instantanée en temps réel.
         </p>
         <div className="mt-3 flex items-center justify-between text-[10px] text-blue-200/90 pt-2 border-t border-white/10">
           <span>Version 1.0 Stable</span>
@@ -141,7 +141,7 @@ export function RightPanel({ onSelectMemberForChat, onFilterTag, onViewUserProfi
       {/* QUIET FOOTER */}
       <div className="px-2 text-[11px] text-slate-400 leading-relaxed">
         <p>© 2026 AgoraLink. Tous droits réservés.</p>
-        <p className="mt-0.5">Firebase Auth · Cloud Firestore · FCM</p>
+        <p className="mt-0.5">PostgreSQL · WebSocket · Vercel Blob</p>
       </div>
 
     </aside>

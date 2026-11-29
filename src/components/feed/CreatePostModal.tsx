@@ -17,8 +17,7 @@ import {
 import { useAuth } from '../../context/AuthContext';
 import {
   createPublication,
-  compressImageFile,
-  readMediaFileAsDataUrl,
+  uploadMediaFile,
   createAnnouncement,
 } from '../../firebase/firestoreService';
 import { RoleBadge } from '../common/RoleBadge';
@@ -74,21 +73,12 @@ export function CreatePostModal({ isOpen, onClose, onPostCreated }: CreatePostMo
     setIsCompressing(true);
 
     try {
-      if (file.type.startsWith('image/')) {
-        const compressed = await compressImageFile(file, 1080, 0.82);
-        setMediaUrl(compressed);
-        setMediaType('image');
-        setSelectedGradient(null);
-      } else if (file.type.startsWith('video/')) {
-        const videoData = await readMediaFileAsDataUrl(file);
-        setMediaUrl(videoData);
-        setMediaType('video');
-        setSelectedGradient(null);
-      } else {
-        setErrorMsg('Format non supporté. Choisissez une image ou une vidéo.');
-      }
-    } catch (err) {
-      setErrorMsg('Erreur lors du chargement du fichier.');
+      const uploaded = await uploadMediaFile(file);
+      setMediaUrl(uploaded.url);
+      setMediaType(uploaded.mediaType);
+      setSelectedGradient(null);
+    } catch (err: any) {
+      setErrorMsg(err?.message || 'Erreur lors du téléversement du fichier.');
     } finally {
       setIsCompressing(false);
       if (fileInputRef.current) fileInputRef.current.value = '';
@@ -162,7 +152,7 @@ export function CreatePostModal({ isOpen, onClose, onPostCreated }: CreatePostMo
       onClose();
     } catch (err: any) {
       console.error('Error creating post:', err);
-      setErrorMsg('Erreur lors de la publication. Veuillez réessayer.');
+      setErrorMsg(err?.message || 'Erreur lors de la publication. Veuillez réessayer.');
     } finally {
       setIsSubmitting(false);
     }
@@ -325,7 +315,7 @@ export function CreatePostModal({ isOpen, onClose, onPostCreated }: CreatePostMo
           {isCompressing && (
             <div className="p-3 bg-blue-50 text-blue-700 rounded-xl text-xs flex items-center justify-center gap-2">
               <div className="w-4 h-4 border-2 border-blue-600 border-t-transparent rounded-full animate-spin"></div>
-              <span>Optimisation et chargement de votre photo...</span>
+              <span>Téléversement du média vers AgoraLink...</span>
             </div>
           )}
 

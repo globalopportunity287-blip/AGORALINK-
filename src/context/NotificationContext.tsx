@@ -1,9 +1,8 @@
 import React, { createContext, useContext, useEffect, useState, useRef } from 'react';
-import { onMessage } from 'firebase/messaging';
-import { messagingInstance } from '../firebase/firebase';
 import {
   subscribeToNotifications,
   markNotificationAsRead,
+  markAllNotificationsRead,
 } from '../firebase/firestoreService';
 import type { AppNotification } from '../firebase/types';
 import { useAuth } from './AuthContext';
@@ -22,7 +21,6 @@ interface NotificationContextType {
 
 const NotificationContext = createContext<NotificationContextType | undefined>(undefined);
 
-// Web Audio API notification chime generator (reliable, no external CDN needed)
 function playSynthesizedChime() {
   try {
     const AudioContextClass = window.AudioContext || (window as any).webkitAudioContext;
@@ -30,7 +28,6 @@ function playSynthesizedChime() {
     const ctx = new AudioContextClass();
     const now = ctx.currentTime;
 
-    // Tone 1: E6
     const osc1 = ctx.createOscillator();
     const gain1 = ctx.createGain();
     osc1.type = 'sine';
@@ -42,7 +39,6 @@ function playSynthesizedChime() {
     osc1.start(now);
     osc1.stop(now + 0.35);
 
-    // Tone 2: G#6 (harmonic chime)
     const osc2 = ctx.createOscillator();
     const gain2 = ctx.createGain();
     osc2.type = 'sine';
@@ -53,7 +49,7 @@ function playSynthesizedChime() {
     gain2.connect(ctx.destination);
     osc2.start(now + 0.08);
     osc2.stop(now + 0.55);
-  } catch (err) {
+  } catch {
     // Audio context might be restricted before user gesture
   }
 }
@@ -64,7 +60,7 @@ export function NotificationProvider({ children }: { children: React.ReactNode }
   const [soundEnabled, setSoundEnabled] = useState<boolean>(true);
   const [activeAlert, setActiveAlert] = useState<AppNotification | null>(null);
   const previousNotifIdsRef = useRef<Set<string>>(new Set());
-  const alertTimerRef = useRef<NodeJS.Timeout | null>(null);
+  const alertTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   const toggleSound = () => setSoundEnabled((prev) => !prev);
 
@@ -88,10 +84,10 @@ export function NotificationProvider({ children }: { children: React.ReactNode }
     if (alertTimerRef.current) clearTimeout(alertTimerRef.current);
   };
 
-  // Subscribe to Firestore notifications in real-time
   useEffect(() => {
     if (!userProfile) {
       setNotifications([]);
+      previousNotifIdsRef.current.clear();
       return;
     }
 
@@ -100,7 +96,6 @@ export function NotificationProvider({ children }: { children: React.ReactNode }
       setNotifications(notifs);
 
       if (initialLoad) {
-        // Record existing IDs so we only alert for NEW notifications arriving in real time
         notifs.forEach((n) => previousNotifIdsRef.current.add(n.id));
         initialLoad = false;
       } else {
@@ -118,44 +113,14 @@ export function NotificationProvider({ children }: { children: React.ReactNode }
     };
   }, [userProfile?.uid]);
 
-  // Listen to FCM foreground onMessage events if supported
-  useEffect(() => {
-    if (!messagingInstance) return;
-
-    try {
-      const unsubFCM = onMessage(messagingInstance, (payload) => {
-        console.log('Foreground FCM received:', payload);
-        const fcmNotif: AppNotification = {
-          id: `fcm_${Date.now()}`,
-          targetUserId: userProfile?.uid || 'all',
-          type: 'broadcast',
-          title: payload.notification?.title || 'Notification AgoraLink',
-          message: payload.notification?.body || 'Nouveau message ou alerte en direct',
-          read: false,
-          createdAt: new Date().toISOString(),
-        };
-        triggerAlertBanner(fcmNotif);
-      });
-
-      return () => unsubFCM();
-    } catch (err) {
-      console.warn('FCM onMessage registration note:', err);
-    }
-  }, [userProfile?.uid]);
-
   const markAsRead = async (id: string) => {
+    setNotifications((prev) => prev.map((n) => (n.id === id ? { ...n, read: true } : n)));
     await markNotificationAsRead(id);
-    setNotifications((prev) =>
-      prev.map((n) => (n.id === id ? { ...n, read: true } : n))
-    );
   };
 
   const markAllAsRead = async () => {
-    const unread = notifications.filter((n) => !n.read);
-    for (const n of unread) {
-      await markNotificationAsRead(n.id);
-    }
     setNotifications((prev) => prev.map((n) => ({ ...n, read: true })));
+    await markAllNotificationsRead();
   };
 
   const unreadCount = notifications.filter((n) => !n.read).length;

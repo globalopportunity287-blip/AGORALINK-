@@ -22,7 +22,7 @@ export function AuthModal({
     authError,
     clearAuthError,
     loginAsDemoAdmin,
-    loginAsDemoMember,
+    loginAsTestProfile,
   } = useAuth();
 
   const [activeTab, setActiveTab] = useState<'login' | 'register'>(defaultTab);
@@ -83,11 +83,14 @@ export function AuthModal({
     }
   };
 
-  const handleDemoMember = async () => {
+  const handleSelectTestProfile = async (uid: string) => {
+    setLocalError(null);
     setIsSubmitting(true);
     try {
-      await loginAsDemoMember();
+      await loginAsTestProfile(uid);
       onClose();
+    } catch (err: any) {
+      setLocalError(err?.message || 'Impossible de charger ce profil.');
     } finally {
       setIsSubmitting(false);
     }
@@ -109,7 +112,7 @@ export function AuthModal({
           </div>
           <h2 className="text-2xl font-black tracking-tight text-slate-900">AgoraLink</h2>
           <p className="text-xs text-slate-500 mt-1 max-w-xs">
-            Le réseau social moderne, vibrant et sécurisé par Firebase
+            Réseau social temps réel connecté à PostgreSQL & WebSockets
           </p>
         </div>
 
@@ -308,20 +311,9 @@ export function AuthModal({
               <button
                 key={p.uid}
                 type="button"
-                onClick={async () => {
-                  setIsSubmitting(true);
-                  try {
-                    const { loginAsTestProfile } = useAuth as any;
-                  } catch {}
-                  // Direct test switcher
-                  const target = (await import('../../firebase/seedRealisticCommunity')).TEST_PROFILES.find((x) => x.uid === p.uid);
-                  if (target) {
-                    await (await import('../../firebase/firestoreService')).syncUserProfile(target);
-                    window.location.reload();
-                  }
-                  onClose();
-                }}
-                className="p-2 rounded-xl bg-slate-50 hover:bg-blue-50 border border-slate-200 hover:border-blue-200 text-left transition"
+                onClick={() => handleSelectTestProfile(p.uid)}
+                disabled={isSubmitting}
+                className="p-2 rounded-xl bg-slate-50 hover:bg-blue-50 border border-slate-200 hover:border-blue-200 text-left transition disabled:opacity-50"
               >
                 <p className="text-[11px] font-bold text-slate-800 truncate">{p.name}</p>
                 <p className="text-[9px] text-slate-400 truncate">{p.city} · {p.role}</p>

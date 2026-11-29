@@ -454,12 +454,21 @@ export function PostCard({
           </p>
 
           {post.sharedPost.mediaUrl && (
-            <div className="rounded-xl overflow-hidden max-h-56 mt-2 border border-slate-200">
-              <img
-                src={post.sharedPost.mediaUrl}
-                alt="Shared media"
-                className="w-full h-full object-cover"
-              />
+            <div className="rounded-xl overflow-hidden max-h-56 mt-2 border border-slate-200 bg-black">
+              {post.sharedPost.mediaType === 'video' ? (
+                <video
+                  src={post.sharedPost.mediaUrl}
+                  controls
+                  playsInline
+                  className="w-full max-h-56"
+                />
+              ) : (
+                <img
+                  src={post.sharedPost.mediaUrl}
+                  alt="Shared media"
+                  className="w-full h-full object-cover"
+                />
+              )}
             </div>
           )}
         </div>
